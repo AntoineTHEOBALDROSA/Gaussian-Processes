@@ -179,14 +179,24 @@ class TorchGaussianProcessRegressor:
         signal, pente = self._covariance_signal(self._X, self._X, params, derivee=True)
         bruit = params["k2__noise_level"][0]
         # En float32, petite stabilisation relative ajoutée à la diagonale.
-        covariance = signal + (bruit + self.alpha + getattr(self, "_jitter", 0.0) * params["k1__k1__constant_value"][0]) * self._identite
-        try:
-            chol = torch.linalg.cholesky(covariance)
-        except torch.linalg.LinAlgError as exc:
-            raise RuntimeError(
-                f"La covariance n'est pas définie positive en {str(self._dtype).split('.')[-1]}. "
-                "Examiner les doublons, le bruit et le terme alpha."
-            ) from exc
+        sigma2 = params["k1__k1__constant_value"][0]
+        base_jitter = getattr(self, "_jitter", 0.0)
+
+        if not torch.isfinite(signal).all():
+            # NaN/inf in K: cholesky would also "fail", but the cause is different
+            self._rq = None
+            raise FloatingPointError(f"K non fini, theta (exp) = {np.exp(theta_numpy)}")
+
+        chol = None
+        for extra in (0.0, 1e-10, 1e-8, 1e-6):
+            covariance = signal + (bruit + self.alpha + (base_jitter + extra) * sigma2) * self._identite
+            chol, info = torch.linalg.cholesky_ex(covariance)
+            if int(info) == 0:
+                break
+        else:
+            # Point inacceptable : valeur énorme mais finie, L-BFGS-B fera marche arrière
+            self._rq = None
+            return 1e25, np.zeros(len(theta_numpy))
         del covariance
         coefficients = torch.cholesky_solve(self._y[:, None], chol)
         perte = (0.5 * (self._y[:, None] * coefficients).sum()
