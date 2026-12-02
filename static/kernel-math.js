@@ -49,12 +49,13 @@ function renderKernelParameters(){
   const heading=document.createElement('strong');heading.textContent='Noyau retenu · '+result.kernel;host.append(heading);
   [math.formula,...math.definitions].forEach(tex=>{const block=document.createElement('div');block.className='latex-equation';renderLatex(tex,block,true);host.append(block);});
   const caption=document.createElement('p');caption.className='note';caption.textContent='Les couleurs relient chaque paramètre à son terme dans la formule. z désigne les entrées encodées et standardisées.';host.append(caption);
-  fillTable($('bounds-table'),['Paramètre','Symbole','Valeur','Minimum','Maximum','Position'],math.parameters.map(d=>[d.name,'',d.value,d.lower,d.upper,d.hit==='lower'?'Borne minimale':d.hit==='upper'?'Borne maximale':'Dans les bornes']));
+  fillTable($('bounds-table'),['Paramètre','Symbole','Valeur','Minimum','Maximum','Position'],math.parameters.map(d=>[d.name,'',d.value,d.lower,d.upper,d.hit==='lower'?'⚠ Borne minimale':d.hit==='upper'?'⚠ Borne maximale':'Dans les bornes']));
   document.querySelectorAll('#bounds-table tbody tr').forEach((row,index)=>{
-    const d=math.parameters[index];row.dataset.term=d.group;row.style.setProperty('--parameter-color',kernelPalette[d.group]);row.tabIndex=0;renderLatex(d.symbol,row.cells[1]);
+    const d=math.parameters[index];row.dataset.term=d.group;row.classList.toggle('bound-hit',Boolean(d.hit));row.style.setProperty('--parameter-color',kernelPalette[d.group]);row.tabIndex=0;renderLatex(d.symbol,row.cells[1]);
     const emphasize=()=>{const active=row.matches(':hover, :focus');row.classList.toggle('parameter-active',active);host.querySelectorAll('.term-'+d.group).forEach(el=>el.classList.toggle('kernel-term-active',active));};
     row.addEventListener('mouseenter',()=>emphasize(true));row.addEventListener('mouseleave',()=>emphasize(false));row.addEventListener('focus',()=>emphasize(true));row.addEventListener('blur',()=>emphasize(false));
   });
   show('bounds-table',math.parameters.length>0);
   $('bounds-note').textContent=[...new Set(math.parameters.filter(d=>d.hit).map(d=>d.explanation))].join(' ');
 }
+

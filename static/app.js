@@ -1,6 +1,6 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
-const state = {dataset:null, result:null, job:null, busy:false, trained:false, step:1, tab:'parity', poll:null, restored:false, chartReady:Promise.resolve(), configuration:{}, activeTarget:null, capabilities:null, designId:null};
+const state = {dataset:null, result:null, job:null, busy:false, trained:false, step:1, tab:'parity', poll:null, restored:false, chartReady:Promise.resolve(), configuration:{}, activeTarget:null, capabilities:null, designId:null, kernelBounds:null};
 const number = (value, digits=4) => Number(value).toLocaleString('fr-FR', {maximumSignificantDigits:digits});
 const show = (id, visible) => { $(id).hidden = !visible; };
 function error(message) { $('error').textContent = message || ''; show('error', Boolean(message)); }
@@ -15,7 +15,7 @@ async function api(path, options={}) {
 function remember(id) { try { id ? sessionStorage.setItem('gp-job',id) : sessionStorage.removeItem('gp-job'); } catch {} }
 function busy(value) {
   state.busy=value;
-  document.querySelectorAll('#config input, #config select, #config button, #file-input, #clear-file, #model-input, #open-model, [data-tab], [data-input-tab], #slice-variable, #result-target, #predict-button, #prediction-inputs input, #prediction-inputs select, #excel-card input, #excel-card select, #excel-card button, #planner input, #planner select, #planner button').forEach(el=>el.disabled=value);
+  document.querySelectorAll('#config input, #config select, #config button, #file-input, #clear-file, #model-input, #open-model, #add-results, [data-tab], [data-input-tab], #slice-variable, #result-target, #predict-button, #prediction-inputs input, #prediction-inputs select, #excel-card input, #excel-card select, #excel-card button, #planner input, #planner select, #planner button, #retrain-bounds, #reset-bounds').forEach(el=>el.disabled=value);
   updateDevice();if(typeof updateDesignFocus==='function')updateDesignFocus();$('dropzone').classList.toggle('disabled',value);updateSteps();updateRun();
 }
 function selectedFeatures(){return state.dataset ? state.dataset.columns.filter(c=>state.configuration[c.name]?.role==='input').map(c=>c.name) : [];}
@@ -36,6 +36,7 @@ function updateSteps() {
   show('clear-file', !state.trained);
   $('new-model').disabled = state.busy;
   show('save-model', Boolean(state.result));
+  show('add-results', Boolean(state.result));$('add-results').disabled = state.busy || !state.result;
   $('save-model').disabled = state.busy || !state.result;
   show('report-pdf',Boolean(state.result||state.designId));$('report-pdf').disabled=state.busy;
   document.querySelectorAll('[data-step]').forEach(button => {
@@ -169,32 +170,42 @@ function resetModel() {
   state.dataset=null;state.result=null;state.job=null;state.configuration={};state.designId=null;state.trained=false;state.poll=null;state.restored=false;
   remember(null);saveConfiguration();error(null);
   $('transfer-status').hidden=true;
-  $('file-input').value='';$('quality').value='standard';$('device').value='cpu';$('kernel-search').value='base';$('length-min').value='0.01';$('length-max').value='1000';updateQualityNote();
+  $('file-input').value='';$('quality').value='standard';$('device').value='cpu';$('kernel-search').value='base';setKernelBounds(null);$('search-points').value=defaultSearchPoints();updateQualityNote();
   ['file-summary','config'].forEach(id=>show(id,false));
   selectInputTab('table');
   display('empty');$('result-state').textContent='En attente de données';stage(1);updateRun();
 }
 $('clear-file').addEventListener('click',resetModel);
-$('new-model').addEventListener('click',resetModel);
+$('new-model').addEventListener('click',()=>{
+  if(state.busy)return;
+  if(state.result&&!window.confirm('Pensez à sauvegarder le modèle (« Sauvegarder le modèle ») avant de continuer : sans sauvegarde, il faudra refaire le calcul.\n\nCommencer un nouveau modèle ?'))return;
+  resetModel();
+});
 function updateQualityNote() {
-  $('quality-note').textContent=$('quality').value==='quick'?'Validation croisée : 3 plis · sans relance par pli, 1 à l’ajustement final.':'Validation croisée : 5 plis · 2 relances par pli, 10 à l’ajustement final.';
+  $('quality-note').textContent=($('quality').value==='quick'?'Validation croisée : 3 plis · sans relance par pli.':'Validation croisée : 5 plis · 2 relances par pli.')
 }
 function saveConfiguration() {
   try {
     if (!state.dataset) { sessionStorage.removeItem('gp-configuration'); return; }
-    sessionStorage.setItem('gp-configuration', JSON.stringify({dataset_id:state.dataset.id, target:selectedTargets()[0], targets:selectedTargets(), column_types:selectedTypes(), features:selectedFeatures(), quality:$('quality').value, device:$('device').value, kernel_search:$('kernel-search').value, length_bounds:[Number($('length-min').value),Number($('length-max').value)], trained:state.trained}));
+    sessionStorage.setItem('gp-configuration', JSON.stringify({dataset_id:state.dataset.id, target:selectedTargets()[0], targets:selectedTargets(), column_types:selectedTypes(), features:selectedFeatures(), quality:$('quality').value, device:$('device').value, kernel_search:$('kernel-search').value, kernel_bounds:state.kernelBounds, search_points:Number($('search-points').value), trained:state.trained}));
   } catch {}
 }
 function applyConfiguration(options) {
   const targets=options.targets||[options.target];state.configuration=Object.fromEntries(state.dataset.columns.map(c=>[c.name,{role:targets.includes(c.name)?'output':options.features.includes(c.name)?'input':'ignore',type:options.column_types?.[c.name]||c.type||(c.numeric?'numeric':'categorical')}]));renderVariables();
-  $('quality').value=options.quality;$('device').value=options.device;$('kernel-search').value=options.kernel_search || 'base';const bounds=options.length_bounds || [0.01,1000];$('length-min').value=bounds[0];$('length-max').value=bounds[1];updateQualityNote();
+  $('quality').value=options.quality;$('device').value=options.device;$('kernel-search').value=options.kernel_search || 'base';setKernelBounds(options.kernel_bounds||(options.length_bounds?{length:options.length_bounds}:null));$('search-points').value=options.search_points||defaultSearchPoints();updateQualityNote();
+}
+function defaultSearchPoints(){return state.capabilities?.search_points||2000;}
+function searchPoints(){
+  const value=Number($('search-points').value),min=state.capabilities?.min_search_points||100,max=state.capabilities?.max_points||10000;
+  if(!Number.isInteger(value)||value<min||value>max) throw new Error(`Le sous-échantillon de recherche doit être un entier entre ${min} et ${max} points.`);
+  return value;
 }
 $('quality').addEventListener('change',()=>{updateQualityNote();configurationChanged();});
 $('device').addEventListener('change',configurationChanged);
-['kernel-search','length-min','length-max'].forEach(id=>$(id).addEventListener('change',configurationChanged));
+['kernel-search','search-points'].forEach(id=>$(id).addEventListener('change',configurationChanged));
 async function startAnalysis() {
   if(state.busy || !state.dataset) throw new Error('Importez un fichier et attendez la fin du calcul en cours.');
-  const options={dataset_id:state.dataset.id,target:selectedTargets()[0],targets:selectedTargets(),column_types:selectedTypes(),features:selectedFeatures(),quality:$('quality').value,device:$('device').value,kernel_search:$('kernel-search').value,length_bounds:[Number($('length-min').value),Number($('length-max').value)]};
+  const options={dataset_id:state.dataset.id,target:selectedTargets()[0],targets:selectedTargets(),column_types:selectedTypes(),features:selectedFeatures(),quality:$('quality').value,device:$('device').value,kernel_search:$('kernel-search').value,search_points:searchPoints()};if(state.kernelBounds)options.kernel_bounds=state.kernelBounds;
   if(!options.features.length) throw new Error('Sélectionnez au moins une entrée.');
   error(null);busy(true);
   try {
@@ -206,16 +217,19 @@ async function startAnalysis() {
   } catch(e) {busy(false);throw e;}
 }
 $('run').addEventListener('click',()=>startAnalysis().catch(e=>error(e.message)));
-async function pollJob(id) {
+async function pollJob(id, handlers={}) {
   clearTimeout(state.poll);
   try {
     const job=await api('/api/jobs/'+id);error(null);
     if(job.status==='running') {
       $('progress').value=job.progress;$('progress-percent').textContent=job.progress+' %';$('progress-title').textContent=job.title;$('progress-detail').textContent=job.detail;
       const seconds=Math.max(0,Math.floor(Date.now()/1000-job.started));$('elapsed').textContent=seconds<60?`${seconds} s`:`${Math.floor(seconds/60)} min ${seconds%60} s`;
-      state.poll=setTimeout(()=>pollJob(id),1200);
+      state.poll=setTimeout(()=>pollJob(id,handlers),1200);
     } else if(job.status==='done') {
-      state.result=job.result;busy(false);renderResults();
+      if(handlers.done) await handlers.done(job);
+      else {state.result=job.result;busy(false);renderResults();}
+    } else if(handlers.error) {
+      handlers.error(job.error);
     } else {
       busy(false);display('preview');$('result-state').textContent='Analyse interrompue';stage(2);error(job.error);remember(null);
     }
@@ -223,7 +237,7 @@ async function pollJob(id) {
     error(e.message);
     // Keep tracking the same job across transient disconnects, never launch a duplicate.
     if(e.message.includes('plus disponible')) {busy(false);display('preview');remember(null);}
-    else state.poll=setTimeout(()=>pollJob(id),4000);
+    else state.poll=setTimeout(()=>pollJob(id,handlers),4000);
   }
 }
 function renderResults(){
@@ -232,14 +246,20 @@ function renderResults(){
   $('result-target').replaceChildren();(state.result.outputs||[state.result]).forEach(o=>$('result-target').add(new Option(o.target+(o.type==='categorical'?' · classification':' · régression'),o.target)));
   $('result-target').value=state.activeTarget;
   $('download').href='/api/jobs/'+state.job+'/predictions.csv';
-  const r=state.result;$('analysis-info').textContent=`${r.features.length} entrées · ${(r.targets||[r.target]).length} sorties · ${r.train_count} points d’apprentissage · ${r.test_count} points de test · ${r.dropped} ligne(s) exclue(s) · ${r.folds} plis · ${number(r.seconds,3)} s. Modèles indépendants par sortie. Graine : ${r.split_seed||r.seed}.${state.restored?' Modèle rouvert sans entraînement ; prédictions sur CPU.':''}`;
-  show('warnings',r.warnings.length>0);$('warnings').querySelector('summary').textContent=`${r.warnings.length} avertissement(s) — consulter les détails`;
-  const list=$('warnings').querySelector('ul');list.replaceChildren();r.warnings.forEach(message=>{const li=document.createElement('li');li.textContent=message;list.append(li);});
-  setupPrediction();setupResearch();renderResultOutput();
+  const r=state.result;$('analysis-info').textContent=[
+    `${r.features.length} entrées · ${(r.targets||[r.target]).length} sorties · ${r.train_count} points d’apprentissage · ${r.test_count} points de test${r.data.added?.length?` · ${r.data.added.length} point(s) ajouté(s)`:''} · ${r.dropped} ligne(s) exclue(s) · ${r.folds} plis · ${number(r.seconds,3)} s${r.workers>1?(r.device==='cuda'?` sur GPU + ${r.workers-1} processus CPU`:` sur ${r.workers} processus`):''}.`,
+    r.fit_scope==='all'?`Les métriques viennent du modèle ajusté sur l’apprentissage seul et évalué sur le test réservé ; le modèle livré est ensuite réentraîné sur les ${r.model_count} points.`:'Modèle livré ajusté sur l’apprentissage seul.',
+    r.search_count?`Gros jeu de données : noyau et hyperparamètres choisis sur un sous-échantillon de ${r.search_count} points, puis modèles ajustés sur tous les points avec ces hyperparamètres.`:null,
+    'Modèles indépendants par sortie.',
+    `Graine : ${r.split_seed||r.seed}.`,
+    state.restored?'Modèle rouvert sans entraînement ; prédictions sur CPU.':null,
+  ].filter(Boolean).join('\n');
+  renderKernelWarnings();
+  setupPrediction();setupTolerances();setupResearch();renderResultOutput();
 }
 function renderResultOutput(){
   const r=currentResult();$('metrics').replaceChildren();
-  const metrics=r.type==='categorical'?[['Exactitude',number(r.metrics.accuracy)+' %','Sur les données de test'],['F1 macro',number(r.metrics.f1),'Moyenne sur les classes'],['Log-loss',number(r.metrics.log_loss),'Plus faible = meilleur']]:[['Erreur RMSE',number(r.metrics.rmse),'Sur les données de test'],['Erreur MAE',number(r.metrics.mae),'Sur les données de test'],['Couverture à 95 %',number(r.metrics.coverage,3)+' %','Points dans l’intervalle']];
+  const metrics=r.type==='categorical'?[['Exactitude',number(r.metrics.accuracy)+' %','Sur les données de test'],['F1 macro',number(r.metrics.f1),'Moyenne sur les classes'],['Log-loss',number(r.metrics.log_loss),'Plus faible = meilleur']]:[['Erreur RMSE',number(r.metrics.rmse),'Sur le test réservé'],['Erreur MAE',number(r.metrics.mae),'Sur le test réservé'],['Couverture à 95 %',number(r.metrics.coverage,3)+' %','Points dans l’intervalle']];
   metrics.forEach(([label,value,sub])=>{const div=document.createElement('div');div.className='metric';[['metric-label',label],['metric-value',value],['metric-sub',sub]].forEach(([cls,text])=>{const el=document.createElement('div');el.className=cls;el.textContent=text;div.append(el);});$('metrics').append(div);});
   $('best-kernel').textContent=r.target+' · noyau retenu : '+r.kernel+' · '+r.device.toUpperCase();
   $('slice-variable').replaceChildren();r.features.forEach((name,i)=>$('slice-variable').add(new Option(name,String(i))));
@@ -268,14 +288,15 @@ $('slice-variable').addEventListener('change',renderChart);
 function renderChart() {
   const r=currentResult();if(!r)return;
   const tab=state.tab;let traces=[],plotLayout;
-  show('chart-heading',true);show('distribution-ranges',false);show('kernel-diagnostics',tab==='kernels' && Boolean(r.bound_diagnostics));show('data-axes',tab==='data');
-  show('slice-variable',tab==='slices');show('kernel-table',tab==='kernels');show('chart',tab!=='kernels' && tab!=='matrix' && tab!=='coverage');show('result-matrix',tab==='matrix');
+  show('chart-heading',true);show('distribution-ranges',false);show('kernel-diagnostics',tab==='kernels' && Boolean(r.bound_diagnostics));show('kernel-warnings',tab==='kernels' && kernelWarningsVisible());show('data-axes',tab==='data');
+  show('slice-variable',tab==='slices');show('learning-controls',tab==='learning');show('learning-panel',tab==='learning');show('kernel-table',tab==='kernels');show('chart',tab!=='kernels' && tab!=='matrix' && tab!=='coverage' && tab!=='learning');show('result-matrix',tab==='matrix');
   if(tab==='matrix'){
     $('chart-title').textContent='Matrice des entrées du modèle';
     $('chart-description').textContent='';
     renderInputMatrix('result-matrix', state.dataset, r.features);
     return;
   }
+  if(tab==='learning'){renderLearning(r,true);return;}
   if(tab==='parity' && r.type==='categorical'){
     $('chart-title').textContent='Matrice de confusion · '+r.target;$('chart-description').textContent='Test indépendant · lignes : classe réelle ; colonnes : classe prédite.';
     traces=[{type:'heatmap',x:r.classes,y:r.classes,z:r.confusion,colorscale:[[0,'#f1f5fc'],[1,blue]],text:r.confusion,texttemplate:'%{text}',hovertemplate:'Réel : %{y}<br>Prédit : %{x}<br>Effectif : %{z}<extra></extra>'}];plotLayout=layout('Classe prédite','Classe réelle');plotLayout.yaxis.autorange='reversed';
@@ -299,7 +320,7 @@ function renderChart() {
     $('chart-title').textContent='Répartition des données';$('chart-description').textContent='Choisissez les entrées à représenter. La couleur indique la sortie sélectionnée.';
     const ix=Number($('data-x-axis').value),yv=$('data-y-axis').value,iz=$('data-z-axis').value,is3d=iz!=='';
     const output=r.type==='categorical'?r.data.y.map(v=>r.classes.indexOf(v)):r.data.y;
-    traces=['train','test'].map((part,index)=>{const ids=r.data[part];const trace={type:is3d?'scatter3d':'scatter',mode:'markers',name:index?'Test':'Apprentissage',x:ids.map(i=>r.data.x[i][ix]),y:ids.map(i=>yv==='target'?r.data.y[i]:r.data.x[i][Number(yv)]),marker:{size:is3d?4:7,symbol:index?'diamond':'circle',opacity:.8,color:ids.map(i=>output[i]),colorscale:[[0,'#a0d9d2'],[1,'#2448a6']],cmin:Math.min(...output),cmax:Math.max(...output),showscale:!index,colorbar:{title:{text:r.target},thickness:10,len:.75,...(r.type==='categorical'?{tickvals:r.classes.map((_,i)=>i),ticktext:r.classes}:{})}}};if(is3d)trace.z=ids.map(i=>r.data.x[i][Number(iz)]);return trace;});
+    traces=['train','test','added'].filter(part=>r.data[part]?.length).map((part,index)=>{const ids=r.data[part];const trace={type:is3d?'scatter3d':'scatter',mode:'markers',name:{train:'Apprentissage',test:'Test',added:'Ajoutés'}[part],x:ids.map(i=>r.data.x[i][ix]),y:ids.map(i=>yv==='target'?r.data.y[i]:r.data.x[i][Number(yv)]),marker:{size:is3d?4:7,symbol:{train:'circle',test:'diamond',added:'star'}[part],opacity:.8,color:ids.map(i=>output[i]),colorscale:[[0,'#a0d9d2'],[1,'#2448a6']],cmin:Math.min(...output),cmax:Math.max(...output),showscale:!index,colorbar:{title:{text:r.target},thickness:10,len:.75,...(r.type==='categorical'?{tickvals:r.classes.map((_,i)=>i),ticktext:r.classes}:{})}}};if(is3d)trace.z=ids.map(i=>r.data.x[i][Number(iz)]);return trace;});
     const kind=j=>r.input_schema?.[j]?.type||'numeric',xcat=kind(ix)==='categorical',ycat=yv==='target'?r.type==='categorical':kind(Number(yv))==='categorical';
     plotLayout=layout(r.features[ix],yv==='target'?r.target:r.features[Number(yv)]);plotLayout.margin.r=90;
     if(xcat)plotLayout.xaxis.type='category';if(ycat)plotLayout.yaxis.type='category';
@@ -332,6 +353,7 @@ async function refreshCapabilities(refresh=true){
 $('refresh-gpu').addEventListener('click',()=>refreshCapabilities());
 async function initialize() {
   await refreshCapabilities(false);
+  {const field=$('search-points'),c=state.capabilities||{};field.value=defaultSearchPoints();if(c.min_search_points)field.min=c.min_search_points;if(c.max_points)field.max=c.max_points;}
   let id, saved;
   try { id=sessionStorage.getItem('gp-job'); saved=JSON.parse(sessionStorage.getItem('gp-configuration') || 'null'); } catch {}
   if(id){

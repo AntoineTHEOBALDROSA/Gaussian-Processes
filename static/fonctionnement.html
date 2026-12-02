@@ -34,14 +34,14 @@
         <li><strong>Importer les entrées et les sorties</strong><span>Conserver les observations complètes pour les variables choisies.</span></li>
         <li><strong>Réserver le test par configurations</strong><div class="compact-split"><span>80 %<br>Apprentissage</span><span>20 %<br>Test gardé à part</span></div></li>
         <li class="compact-comparison"><strong>Comparer les noyaux pour chaque sortie</strong><span data-explanation="comparison">4 noyaux candidats · les mêmes 5 plis pour chaque noyau</span><div class="compact-loop"><span>Encoder et entraîner sur les autres plis</span><span aria-hidden="true">↓</span><span>Prédire le pli réservé · calculer son score</span><span><span aria-hidden="true">↻ </span><span data-explanation="compact-loop">Répéter pour chacun des 5 plis</span></span><span>Un modèle indépendant à chaque pli.</span></div><span>Choisir le meilleur noyau.</span></li>
-        <li class="compact-model"><strong>Réentraîner</strong><span>Sur les 80 % d’apprentissage.</span></li>
+        <li class="compact-model"><strong>Réentraîner</strong><span>Évaluer sur le test, puis réentraîner sur 100 % des points.</span></li>
         <li><strong>Évaluer sur les 20 % de test</strong></li>
         <li class="compact-model"><strong>Réutiliser le modèle</strong></li>
       </ol>
       <div class="algorithm-scroll" tabindex="0" role="region" aria-label="Schéma de l’algorithme, défilement horizontal sur petit écran">
         <svg class="algorithm-diagram" viewBox="0 0 1120 704" role="img" aria-labelledby="flow-title flow-description">
           <title id="flow-title">Du fichier au processus gaussien entraîné</title>
-          <desc id="flow-description">Importer des entrées numériques ou catégorielles et une ou plusieurs sorties. Réserver 20 % des configurations pour le test final. Comparer les noyaux par validation croisée sur les 80 % d’apprentissage pour chaque sortie : RMSE en régression ou log-loss en classification. Réentraîner un modèle indépendant par sortie, puis évaluer sur le test réservé.</desc>
+          <desc id="flow-description">Importer des entrées numériques ou catégorielles et une ou plusieurs sorties. Réserver 20 % des configurations pour le test final. Comparer les noyaux par validation croisée sur les 80 % d’apprentissage pour chaque sortie : RMSE en régression ou log-loss en classification. Réentraîner un modèle indépendant par sortie, l’évaluer sur le test réservé, puis réentraîner le modèle livré sur toutes les données.</desc>
           <defs>
             <marker id="arrow-blue" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0 0L9 4.5L0 9Z" fill="#6885ad"/></marker>
             <marker id="arrow-orange" markerWidth="9" markerHeight="9" refX="7" refY="4.5" orient="auto"><path d="M0 0L9 4.5L0 9Z" fill="#c98a3c"/></marker>
@@ -76,7 +76,7 @@
           <path class="flow-final" d="M531 554V573H186V589" marker-end="url(#arrow-green)"/>
           <path class="flow-final" d="M336 633H402" marker-end="url(#arrow-green)"/>
           <path class="flow-final" d="M704 633H802" marker-end="url(#arrow-green)"/>
-          <g class="flow-node flow-green"><rect x="36" y="589" width="300" height="88" rx="14"/><text x="186" y="624">Réentraîner</text><text class="flow-small" x="186" y="651">Sur les 80 % d’apprentissage</text></g>
+          <g class="flow-node flow-green"><rect x="36" y="589" width="300" height="88" rx="14"/><text x="186" y="624">Réentraîner</text><text class="flow-small" x="186" y="651">Évalué sur le test, puis sur 100 %</text></g>
           <g class="flow-node flow-green"><rect x="402" y="589" width="302" height="88" rx="14"/><text x="553" y="639">Modèles prêts à prédire</text></g>
           <g class="flow-node flow-test"><rect x="802" y="589" width="282" height="88" rx="14"/><text x="943" y="639">Évaluer sur les 20 % de test</text></g>
           <text class="flow-caption flow-test-label" x="975" y="175">Test réservé</text><text class="flow-caption flow-test-label" x="975" y="198">jusqu’à l’évaluation finale</text>
@@ -138,7 +138,7 @@
       <tr><th scope="row">Relances finales</th><td data-explanation="restart-number">10</td><td>Optimiser à nouveau le noyau retenu sur tout l’apprentissage.</td></tr>
       <tr><th scope="row">Graine aléatoire</th><td>2025</td><td>Reproduire les partages et les initialisations avec les mêmes données et réglages.</td></tr>
     </tbody></table></div>
-      <p>Une longueur est exprimée dans l’espace standardisé. Une grande longueur correspond à une variation lente selon cette entrée ; elle ne suffit pas, à elle seule, à mesurer son importance. Une borne atteinte est un diagnostic à examiner : un bruit proche de zéro peut être cohérent avec des simulations déterministes.</p>
+      <p>Une longueur est exprimée dans l’espace standardisé. Une grande longueur correspond à une variation lente selon cette entrée ; elle ne suffit pas, à elle seule, à mesurer son importance. Une borne atteinte est un diagnostic à examiner : un bruit proche de zéro peut être cohérent avec des simulations déterministes. L’onglet Noyaux propose alors de réentraîner avec des bornes élargies.</p>
     </div></details>
     <details class="explanation-step"><summary><span class="explanation-step-number">06</span><span>Réentraîner et mesurer la qualité finale</span></summary><div class="step-body">
       <p>Pour chaque sortie, après son classement, un nouveau modèle avec la famille gagnante est ajusté sur l’ensemble des <strong>80 % d’apprentissage</strong>, avec les relances finales. Il recalcule ses normalisations et ses paramètres. Le modèle conservé par le site reste entraîné sur ces 80 %.</p>

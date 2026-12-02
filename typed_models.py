@@ -83,9 +83,12 @@ class GaussianClassifier:
 
     def fit(self, X, y):
         X = self.scaler_x.fit_transform(X)
-        classifier = GaussianProcessClassifier(kernel=self.kernel, n_restarts_optimizer=self.restarts,
+        # restarts=None : hyperparamètres fixés (aucune optimisation), pour les gros jeux.
+        classifier = GaussianProcessClassifier(kernel=self.kernel, n_restarts_optimizer=self.restarts or 0,
+                                                optimizer=None if self.restarts is None else 'fmin_l_bfgs_b',
                                                 random_state=2025, max_iter_predict=100, multi_class='one_vs_rest').fit(X, y)
         self.classes = classifier.classes_.tolist()
+        self.log_marginal_likelihood = float(classifier.log_marginal_likelihood_value_)
         base = classifier.base_estimator_
         estimators = [base] if len(self.classes) == 2 else base.estimators_
         self.binaries = [dict(kernel=e.kernel_, x_train=e.X_train_, coefficients=e.y_train_-e.pi_,

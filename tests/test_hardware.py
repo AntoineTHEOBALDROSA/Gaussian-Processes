@@ -40,6 +40,13 @@ class HardwareTests(unittest.TestCase):
                 b=TorchGaussianProcessRegressor(kernel=k,optimizer=None,device='cpu',n_restarts_optimizer=0).fit(X,y)
                 for v,w in zip(a.predict(points,return_std=True),b.predict(points,return_std=True)):
                     np.testing.assert_allclose(v,w,atol=1e-8,rtol=1e-8)
+                # Gradient analytique = gradient de scikit-learn, hors de l'optimum.
+                theta=k.theta+np.linspace(-.3,.4,len(k.theta))
+                value,gradient=a.log_marginal_likelihood(theta,eval_gradient=True)
+                b._identite=__import__('torch').eye(len(X),dtype=__import__('torch').float64)
+                loss,grad=b._objectif(theta)
+                np.testing.assert_allclose(-loss,value,rtol=1e-9)
+                np.testing.assert_allclose(-grad,gradient,rtol=1e-6,atol=1e-8)
 
     def test_real_cuda_when_allocated(self):
         if not gpu_capabilities()['cuda']:

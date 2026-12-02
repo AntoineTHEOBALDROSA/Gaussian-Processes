@@ -139,7 +139,9 @@ def make_report(job):
     story.append(paragraph('Fichier : '+dataset['filename']))
     story.append(paragraph(f"{dataset['rows']} lignes importées. {len(features)} entrées : {', '.join(features)}. Sorties : {', '.join(n for n in targets if n)}."))
     if result:
-        story.append(paragraph(f"{result['train_count']} observations d'apprentissage, {result['test_count']} de test, {result['dropped']} lignes exclues. {result['folds']} plis. Graine de partage : {result.get('split_seed',result['seed'])}."))
+        story.append(paragraph(f"{result['train_count']} observations d'apprentissage, {result['test_count']} de test, {result['dropped']} lignes exclues. {result['folds']} plis. Graine de partage : {result.get('split_seed',result['seed'])}."
+                               + (f" Métriques sur le test réservé ; modèle livré réentraîné sur {result['model_count']} points." if result.get('fit_scope')=='all' else '')
+                               + (f" {len(result['data'].get('added',[]))} point(s) ajouté(s) après l'entraînement initial." if result['data'].get('added') else '')))
         story.append(paragraph('Un modèle indépendant est appris par sortie. Les configurations identiques restent ensemble. Le test final ne participe ni au choix des noyaux ni à l’apprentissage. Les intervalles de régression sont nominaux ; les probabilités de classification sont des estimations du modèle.'))
     schema=result.get('input_ranges') if result else plan['domain']
     table(['Entrée','Type','Domaine / modalités'],[[r['name'],'Catégorie' if r.get('type')=='categorical' else 'Numérique',', '.join(r.get('categories',[])) if r.get('type')=='categorical' else str(r['minimum'])+' à '+str(r['maximum'])] for r in schema])

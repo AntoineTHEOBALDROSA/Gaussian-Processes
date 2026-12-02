@@ -22,8 +22,32 @@ from typed_models import ModelBundle, infer_type, numeric_column, category
 from study import prepare_study
 from design import generate_design
 from hardware import gpu_capabilities
+from fitting import MAX_POINTS, MIN_SEARCH_POINTS, SEARCH_POINTS, search_limit
 
-MAX_ROWS = 3000
+MAX_ROWS = MAX_POINTS
+# Mémoire gardée pour les modèles des analyses précédentes (factorisations n × n).
+MODEL_MEMORY = 4 * 1024**3
+
+
+def model_memory(job):
+    """Taille approximative des factorisations d'un modèle en mémoire."""
+    model, result = job.get('model'), job.get('result') or {}
+    n = result.get('model_count') or result.get('train_count') or 0
+    if not isinstance(model, ModelBundle):
+        return 8 * n * n if model is not None else 0
+    matrices = sum(len(getattr(e['model'], 'binaries', [None])) for e in model.outputs.values())
+    return 8 * n * n * matrices
+
+
+def prune_jobs(jobs):
+    """Au plus 10 analyses, et les plus anciennes libérées si les modèles pèsent trop."""
+    while len(jobs) > 10:
+        jobs.popitem(last=False)
+    while len(jobs) > 2 and sum(model_memory(j) for j in jobs.values()) > MODEL_MEMORY:
+        oldest = next((k for k, j in jobs.items() if j.get('status') != 'running'), None)
+        if oldest is None or oldest == next(reversed(jobs)):
+            break
+        jobs.pop(oldest)
 
 
 def read_frame(source, filename):
@@ -49,7 +73,7 @@ def read_frame(source, filename):
     if frame.empty or len(frame.columns) < 2:
         raise ValueError('Le fichier doit contenir des données et au moins deux colonnes.')
     if len(frame) > MAX_ROWS:
-        raise ValueError('Cette interface accepte jusqu’à 3 000 lignes par fichier.')
+        raise ValueError(f'Cette interface accepte jusqu’à {MAX_ROWS:,} lignes par fichier.'.replace(',', '\u202f'))
     frame.columns = [str(c) for c in frame.columns]
     if len(set(frame.columns)) != len(frame.columns):
         raise ValueError('Les noms de colonnes doivent être distincts.')
@@ -116,7 +140,7 @@ def register_api(app):
         nonlocal capability_cache
         if capability_cache is None or time.monotonic()-capability_cache[0]>30 or request.args.get('refresh')=='1':
             capability_cache = (time.monotonic(),gpu_capabilities())
-        return jsonify(**capability_cache[1])
+        return jsonify(**capability_cache[1], search_points=SEARCH_POINTS, min_search_points=MIN_SEARCH_POINTS, max_points=MAX_POINTS)
 
     def add_dataset(frame, filename):
         dataset_id = uuid.uuid4().hex
@@ -172,6 +196,7 @@ def register_api(app):
         if options.get('quality') not in ('quick', 'standard') or options.get('device') not in ('cpu', 'cuda'):
             raise ValueError('Choisissez un mode de recherche et un moteur de calcul valides.')
         search_options(options)
+        search_limit(options)
         dataset_id = options.get('dataset_id')
         if not isinstance(dataset_id, str):
             raise ValueError('Importez un fichier avant de lancer le calcul.')
@@ -194,8 +219,7 @@ def register_api(app):
                 prepare_data(frame, options.get('target'), options.get('features'))
             job_id = uuid.uuid4().hex
             jobs[job_id] = dict(id=job_id, status='running', progress=0, title='Préparation', detail='Initialisation du modèle', started=time.time(), dataset=entry[1], options=options)
-            while len(jobs) > 10:
-                jobs.popitem(last=False)
+            prune_jobs(jobs)
             executor.submit(worker, job_id, frame, options)
         return jsonify(id=job_id), 202
 
@@ -295,9 +319,52 @@ def register_api(app):
             jobs[job_id] = entry
             while len(datasets) > 10:
                 datasets.popitem(last=False)
-            while len(jobs) > 10:
-                jobs.popitem(last=False)
+            prune_jobs(jobs)
         return jsonify({k: v for k, v in entry.items() if k not in ('csv', 'model')})
+
+    def update_worker(job_id, parent, dataset_frame, new_frame, filename):
+        from updates import add_results
+        def progress(percent, title, detail):
+            with lock:
+                jobs[job_id].update(progress=percent, title=title, detail=detail)
+        try:
+            result, model, merged, update = add_results(parent, dataset_frame, new_frame, filename, progress)
+            dataset_id = uuid.uuid4().hex
+            metadata = describe(merged, parent['dataset']['filename'], dataset_id)
+            options = {**parent['options'], 'dataset_id': dataset_id}
+            metadata.update(target=options['target'], targets=options.get('targets', [options['target']]), features=options['features'])
+            with lock:
+                datasets[dataset_id] = (merged, metadata)
+                while len(datasets) > 10:
+                    datasets.popitem(last=False)
+                jobs[job_id].update(status='done', progress=100, title='Résultats ajoutés', result=result, model=model,
+                                    dataset=metadata, options=options, update=update)
+        except Exception as exc:
+            app.logger.exception('Échec de la mise à jour du modèle')
+            with lock:
+                jobs[job_id].update(status='error', error=f'L’ajout des résultats n’a pas abouti : {exc}')
+
+    @app.post('/api/jobs/<job_id>/add-results')
+    def add_results_route(job_id):
+        """Nouvelle version du modèle : données complétées et réajustement à chaud."""
+        parent = trained_job(job_id)
+        uploaded = request.files.get('file')
+        if uploaded is None or not uploaded.filename:
+            raise ValueError('Choisissez un fichier CSV ou Excel contenant les nouveaux résultats.')
+        filename = uploaded.filename.replace('\\', '/').split('/')[-1]
+        new_frame = read_frame(uploaded.stream, filename)
+        with lock:
+            if any(j['status'] == 'running' for j in jobs.values()):
+                return jsonify(error='Un calcul est déjà en cours. Attendez sa fin.'), 409
+            dataset = datasets.get(parent['options'].get('dataset_id'))
+            dataset_frame = dataset[0] if dataset else pd.DataFrame(parent['dataset']['records'], columns=[c['name'] for c in parent['dataset']['columns']])
+            new_id = uuid.uuid4().hex
+            jobs[new_id] = dict(id=new_id, status='running', progress=0, title='Ajout des résultats', detail=filename,
+                                started=time.time(), dataset=parent['dataset'], options=parent['options'], csv=parent['csv'],
+                                restored=parent.get('restored', False), parent=job_id)
+            prune_jobs(jobs)
+            executor.submit(update_worker, new_id, parent, dataset_frame, new_frame, filename)
+        return jsonify(id=new_id), 202
 
     @app.post('/api/export/pdf')
     def export_pdf():

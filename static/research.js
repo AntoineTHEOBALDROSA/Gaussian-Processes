@@ -126,7 +126,7 @@ function renderDesign(){
   const traces=[],result=state.result;
   if(result){
     const observed=(i,key)=>key.startsWith('feature:')?result.data.x[i][Number(key.slice(8))]:key.startsWith('output:')?(result.data.y_by_target?.[key.slice(7)]||result.data.y)[i]:0;
-    [['train','Apprentissage','#93a4bb','circle'],['test','Test réservé','#54769d','diamond-open']].forEach(([part,name,color,symbol])=>{const ids=result.data[part];traces.push({x:ids.map(i=>observed(i,x)),y:ids.map(i=>observed(i,y)),mode:'markers',name,marker:{color,size:7,symbol,opacity:.65},hovertemplate:name+'<br>%{x}<br>%{y}<extra></extra>'});});
+    [['train','Apprentissage','#93a4bb','circle'],['test','Test réservé','#54769d','diamond-open'],['added','Ajoutés','#339e8f','star']].forEach(([part,name,color,symbol])=>{const ids=result.data[part]||[];if(!ids.length)return;traces.push({x:ids.map(i=>observed(i,x)),y:ids.map(i=>observed(i,y)),mode:'markers',name,marker:{color,size:7,symbol,opacity:.65},hovertemplate:name+'<br>%{x}<br>%{y}<extra></extra>'});});
   }else if(state.dataset){
     const numericOrCategory=(i,key)=>{if(!key.startsWith('feature:'))return 0;const s=research.schema[Number(key.slice(8))],j=state.dataset.columns.findIndex(c=>c.name===s.name),value=state.dataset.records[i][j];if(value===null)return null;if(s.type==='categorical')return categoryText(value);try{return decimal(value,s.name);}catch{return null;}};
     const ids=state.dataset.records.map((_,i)=>i);traces.push({x:ids.map(i=>numericOrCategory(i,x)),y:ids.map(i=>numericOrCategory(i,y)),mode:'markers',name:'Données importées',marker:{color:'#93a4bb',size:7,opacity:.65}});

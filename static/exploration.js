@@ -144,6 +144,7 @@ function setupPrediction() {
   document.getElementById('prediction-error').hidden = true;
   document.getElementById('prediction-output').hidden = true;
   document.getElementById('predict-button').disabled = false;
+  state.lastPrediction = null;
   state.result.input_ranges.forEach((range, index) => {
     const field = document.createElement('div'), label = document.createElement('label'), input = document.createElement(range.type==='categorical'?'select':'input'), hint = document.createElement('small');
     label.htmlFor = `new-point-${index}`; label.textContent = range.name;
@@ -176,14 +177,8 @@ document.getElementById('prediction-form').addEventListener('submit', async even
     button.disabled = true; button.textContent = 'Calcul en cours…';
     const prediction = await api(`/api/jobs/${job}/predict`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({values})});
     if (state.result !== result || state.job !== job || predictionVersion !== version) return;
-    output.replaceChildren();
-    const outputs=prediction.outputs||{[prediction.target]:{...prediction,type:'numeric'}};
-    (state.result.targets||[prediction.target]).forEach(name=>{const p=outputs[name],card=document.createElement('div'),title=document.createElement('strong'),detail=document.createElement('p');card.className='prediction-item';if(p.type==='categorical'){title.textContent=name+' : '+p.label;detail.textContent=Object.entries(p.probabilities).map(([label,prob])=>label+' : '+number(prob*100,3)+' %').join(' · ');}else{title.textContent=name+' prédit = '+number(p.mean,8);detail.textContent=`Intervalle prédictif nominal à 95 % : [${number(p.lower,8)} ; ${number(p.upper,8)}]`;}card.append(title,detail);output.append(card);});
-    if (prediction.outside.length) {
-      const note = document.createElement('p'); note.className = 'extrapolation';
-      note.textContent = `Extrapolation : ${prediction.outside.join(', ')} hors de la plage d’apprentissage. La prédiction peut être moins fiable.`; output.append(note);
-    }
-    output.hidden = false;
+    state.lastPrediction = prediction;
+    renderPredictionCards();
   } catch(e) {
     if(state.result === result && predictionVersion === version) { errorBox.textContent=e.message; errorBox.hidden=false; }
   } finally {

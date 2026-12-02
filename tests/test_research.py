@@ -114,6 +114,15 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(search_options(dict(device='cpu'))[0],'base')
         for options in (dict(device='cuda',kernel_search='extended'),dict(length_bounds=[0,10]),dict(length_bounds=[True,10]),dict(length_bounds=[1,float('inf')])):
             with self.assertRaises(ValueError):search_options(options)
+        # Bornes élargies par famille d'hyperparamètres (bouton de réentraînement).
+        _,bounds=search_options(dict(device='cpu',kernel_bounds=dict(length=[.01,1e5],noise=[1e-10,1])))
+        self.assertEqual(bounds['length'],(.01,1e5));self.assertEqual(bounds['signal'],(1e-3,1e3))
+        kernel=noyaux_candidats(2,bounds=bounds)['RBF (ARD)']
+        self.assertTrue(np.allclose(np.exp(kernel.bounds[-1]),[1e-10,1]))
+        self.assertTrue(np.allclose(np.exp(kernel.bounds[1]),[.01,1e5]))
+        self.assertEqual(records[1]['group'],'length')
+        for custom in (dict(other=[1,2]),dict(noise=[1,.1]),dict(length=[0,1]),[1,2]):
+            with self.assertRaises(ValueError):search_options(dict(device='cpu',kernel_bounds=custom))
 
     def test_candidates_discrete_unique_in_range_reproducible_and_filtered(self):
         result=self.manifest['result']

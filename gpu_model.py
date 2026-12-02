@@ -42,13 +42,19 @@ class TorchGaussianProcessRegressor:
     """API limitée à celle utilisée dans V1 : fit, predict et kernel_.
 
     Prise en charge : ConstantKernel * (RBF / Matern 1.5 ou 2.5 /
-    RationalQuadratic) + WhiteKernel. Calcul en float64 pour les GP peu bruités.
+    RationalQuadratic) + WhiteKernel.
+
+    precision="mixed" (CUDA) : la recherche des hyperparamètres, relances
+    comprises, se fait en float32 (≈ 17× plus rapide que le float64 sur les
+    cartes grand public), puis le meilleur départ est affiné en float64. La
+    factorisation finale et les prédictions restent en float64. precision="float64"
+    garde tout le calcul en double précision.
     Le centrage et la réduction de X/y sont assurés par GPRWrapper du notebook.
     """
 
     def __init__(self, kernel, normalize_y=False, n_restarts_optimizer=10,
                  random_state=2025, device="cuda", alpha=1e-10,
-                 maxiter=200, optimizer="L-BFGS-B"):
+                 maxiter=200, optimizer="L-BFGS-B", precision="mixed"):
         if normalize_y:
             raise ValueError("Le notebook normalise déjà y : utiliser normalize_y=False.")
         if optimizer not in ("L-BFGS-B", None):
@@ -57,6 +63,8 @@ class TorchGaussianProcessRegressor:
             raise ValueError("n_restarts_optimizer doit être un entier >= 0.")
         if not np.isfinite(alpha) or alpha <= 0:
             raise ValueError("alpha doit être strictement positif et fini.")
+        if precision not in ("mixed", "float64"):
+            raise ValueError("precision doit être 'mixed' ou 'float64'.")
         if maxiter < 1:
             raise ValueError("maxiter doit être >= 1.")
         self.kernel = kernel
@@ -66,6 +74,9 @@ class TorchGaussianProcessRegressor:
         self.alpha = float(alpha)
         self.maxiter = maxiter
         self.optimizer = optimizer
+        self.precision = precision
+        self._dtype = torch.float64
+        self._jitter = 0.0
 
     def _preparer_noyau(self):
         k = self.kernel_
@@ -95,14 +106,15 @@ class TorchGaussianProcessRegressor:
                 offset += hp.n_elements
 
     def _tensor(self, values):
-        return torch.as_tensor(values, dtype=torch.float64, device=self.device_)
+        return torch.as_tensor(values, dtype=getattr(self, "_dtype", torch.float64), device=self.device_)
 
     def _parametres(self, theta):
         values = {key: theta[part].exp() for key, part in self._slices.items()}
         values.update(self._fixes)
         return values
 
-    def _covariance_signal(self, X, Y, params):
+    def _covariance_signal(self, X, Y, params, derivee=False):
+        """Covariance du signal ; avec derivee=True, renvoie aussi c·f'(r²) (gradient analytique)."""
         amplitude = params["k1__k1__constant_value"][0]
         longueurs = params["k1__k2__length_scale"]
         # Two-dimensional matrices avoid the O(n² × dimensions) tensor that
@@ -110,20 +122,35 @@ class TorchGaussianProcessRegressor:
         a, b = X / longueurs, Y / longueurs
         distance2 = (a.square().sum(1)[:, None] + b.square().sum(1)[None, :]
                      - 2 * (a @ b.T)).clamp_min(0)
+        pente = None
         if isinstance(self.signal_, Matern):
             # Évite la dérivée infinie de sqrt(0) sur la diagonale et les doublons.
             distance = distance2.clamp_min(1e-30).sqrt()
             if self.signal_.nu == 1.5:
                 r = np.sqrt(3.0) * distance
-                correlation = (1.0 + r) * (-r).exp()
+                decroissance = (-r).exp()
+                correlation = (1.0 + r) * decroissance
+                if derivee:
+                    pente = -1.5 * decroissance
             else:
                 r = np.sqrt(5.0) * distance
-                correlation = (1.0 + r + (5.0 / 3.0) * distance2) * (-r).exp()
+                decroissance = (-r).exp()
+                correlation = (1.0 + r + (5.0 / 3.0) * distance2) * decroissance
+                if derivee:
+                    pente = -(5.0 / 6.0) * (1.0 + r) * decroissance
         elif isinstance(self.signal_, RationalQuadratic):
-            a = params["k1__k2__alpha"][0]
-            correlation = (-a * torch.log1p(distance2 / (2.0 * a))).exp()
+            alpha = params["k1__k2__alpha"][0]
+            base = 1.0 + distance2 / (2.0 * alpha)
+            correlation = (-alpha * torch.log(base)).exp()
+            if derivee:
+                pente = -0.5 * correlation / base
+                self._rq = (base, distance2)  # pour la dérivée en alpha
         else:
             correlation = (-0.5 * distance2).exp()
+            if derivee:
+                pente = -0.5 * correlation
+        if derivee:
+            return amplitude * correlation, amplitude * pente
         return amplitude * correlation
 
     def _factoriser(self, theta):
@@ -141,19 +168,122 @@ class TorchGaussianProcessRegressor:
         return chol, coefficients
 
     def _objectif(self, theta_numpy):
-        theta = self._tensor(theta_numpy).detach().requires_grad_(True)
-        chol, coefficients = self._factoriser(theta)
-        perte = (
-            0.5 * (self._y[:, None] * coefficients).sum()
-            + torch.log(torch.diagonal(chol)).sum()
-            + 0.5 * len(self._y) * np.log(2.0 * np.pi)
-        )
-        gradient, = torch.autograd.grad(perte, theta)
-        valeur = float(perte.detach().cpu())
-        grad = gradient.detach().cpu().numpy().copy()
+        """-log vraisemblance et gradient analytique en log-paramètres.
+
+        d(-log L)/dθ = ½ Σ (K⁻¹ − ααᵀ) ∘ ∂K/∂θ. Une seule inversion à partir de
+        Cholesky, puis des produits élément par élément : bien moins coûteux
+        que la rétropropagation de Cholesky, surtout en float64 sur GPU.
+        """
+        theta = self._tensor(theta_numpy)
+        params = self._parametres(theta)
+        signal, pente = self._covariance_signal(self._X, self._X, params, derivee=True)
+        bruit = params["k2__noise_level"][0]
+        # En float32, petite stabilisation relative ajoutée à la diagonale.
+        covariance = signal + (bruit + self.alpha + getattr(self, "_jitter", 0.0) * params["k1__k1__constant_value"][0]) * self._identite
+        try:
+            chol = torch.linalg.cholesky(covariance)
+        except torch.linalg.LinAlgError as exc:
+            raise RuntimeError(
+                f"La covariance n'est pas définie positive en {str(self._dtype).split('.')[-1]}. "
+                "Examiner les doublons, le bruit et le terme alpha."
+            ) from exc
+        del covariance
+        coefficients = torch.cholesky_solve(self._y[:, None], chol)
+        perte = (0.5 * (self._y[:, None] * coefficients).sum()
+                 + torch.log(torch.diagonal(chol)).sum()
+                 + 0.5 * len(self._y) * np.log(2.0 * np.pi))
+        # W = K⁻¹ − ααᵀ (symétrique), calculée en place pour limiter la mémoire.
+        W = torch.cholesky_inverse(chol)
+        del chol
+        W.sub_(coefficients @ coefficients.T)
+        gradient = torch.zeros(len(theta), dtype=theta.dtype, device=theta.device)
+        for nom, part in self._slices.items():
+            if nom == "k1__k1__constant_value":
+                gradient[part] = 0.5 * (W * signal).sum()
+            elif nom == "k2__noise_level":
+                gradient[part] = 0.5 * bruit * torch.diagonal(W).sum()
+            elif nom == "k1__k2__length_scale":
+                # ∂r²/∂log ℓ_d = −2 (x_d − x'_d)² / ℓ_d²
+                M = W * pente
+                a = self._X / params["k1__k2__length_scale"]
+                par_entree = 2.0 * (M.sum(1) @ a.square()) - 2.0 * (a * (M @ a)).sum(0)
+                gradient[part] = -par_entree if part.stop - part.start > 1 else -par_entree.sum()
+                del M
+            elif nom == "k1__k2__alpha":
+                alpha = params["k1__k2__alpha"][0]
+                base, distance2 = self._rq
+                u = distance2 / (2.0 * alpha)
+                derivee = signal * alpha * (u / base - torch.log(base))
+                gradient[part] = 0.5 * (W * derivee).sum()
+                del derivee, u
+            else:
+                raise ValueError("Hyperparamètre non pris en charge : " + nom)
+        self._rq = None
+        valeur = float(perte.cpu())
+        grad = gradient.cpu().numpy().copy()
         if not np.isfinite(valeur) or not np.isfinite(grad).all():
             raise FloatingPointError("Objectif ou gradient non fini pendant l'apprentissage.")
         return valeur, grad
+
+    def _recherche_float32(self, departs, bornes):
+        """Tous les départs en float32 ; renvoie le meilleur point pour l'affinage float64.
+
+        Liste vide si le float32 échoue partout (le calcul repart alors en float64).
+        """
+        X64, y64, I64 = self._X, self._y, self._identite
+        resultats = []
+        try:
+            self._dtype = torch.float32
+            self._X, self._y = X64.float(), y64.float()
+            self._identite = torch.eye(len(X64), dtype=torch.float32, device=self.device_)
+            self._fixes = {k: v.float() for k, v in self._fixes.items()}
+            for depart in departs:
+                for jitter in (1e-5, 1e-4, 1e-3):
+                    self._jitter = jitter
+                    try:
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore")
+                            resultats.append(minimize(self._objectif, depart, method="L-BFGS-B", jac=True,
+                                                      bounds=bornes, options={"maxiter": self.maxiter}))
+                        break
+                    except (RuntimeError, FloatingPointError):
+                        continue
+        finally:
+            self._dtype, self._jitter = torch.float64, 0.0
+            self._X, self._y, self._identite = X64, y64, I64
+            self._fixes = {k: v.double() for k, v in self._fixes.items()}
+        resultats = [r for r in resultats if np.isfinite(r.fun)]
+        if not resultats:
+            return []
+        # Le float32 (stabilisé) ne voit pas les bruits très faibles des simulations
+        # déterministes : on évalue en float64 (valeur seule, une factorisation) le
+        # résultat float32, les départs d'origine et des variantes à bruit plus faible
+        # et amplitude plus forte, puis l'affinage float64 part du meilleur.
+        meilleur = min(resultats, key=lambda r: r.fun).x
+        candidats = [meilleur] + [np.asarray(d, dtype=float) for d in departs]
+        bruit = self._slices.get("k2__noise_level")
+        amplitude = self._slices.get("k1__k1__constant_value")
+        if bruit is not None:
+            for niveau in np.linspace(meilleur[bruit][0], bornes[bruit][0, 0], 6)[1:]:
+                for hausse in ((0.0, 2.0, 4.0, np.inf) if amplitude is not None else (0.0,)):
+                    theta = meilleur.copy()
+                    theta[bruit] = niveau
+                    if amplitude is not None:
+                        theta[amplitude] = np.minimum(theta[amplitude] + hausse, bornes[amplitude][:, 1])
+                    candidats.append(theta)
+        valeurs = [self._valeur(np.clip(c, bornes[:, 0], bornes[:, 1])) for c in candidats]
+        return [np.clip(candidats[int(np.argmin(valeurs))], bornes[:, 0], bornes[:, 1])]
+
+    def _valeur(self, theta_numpy):
+        """-log vraisemblance seule (sans gradient) ; +inf si la covariance n'est pas définie positive."""
+        with torch.no_grad():
+            try:
+                chol, coefficients = self._factoriser(self._tensor(theta_numpy))
+            except RuntimeError:
+                return np.inf
+            valeur = float((0.5 * (self._y[:, None] * coefficients).sum()
+                            + torch.log(torch.diagonal(chol)).sum()).cpu())
+        return valeur if np.isfinite(valeur) else np.inf
 
     def fit(self, X, y):
         X = np.array(X, dtype=float, copy=True)
@@ -179,6 +309,8 @@ class TorchGaussianProcessRegressor:
                 rng.uniform(bornes[:, 0], bornes[:, 1])
                 for _ in range(self.n_restarts_optimizer)
             ]
+            if self.precision == "mixed" and self.device_.type == "cuda":
+                departs = self._recherche_float32(departs, bornes) or departs
             for depart in departs:
                 resultat = minimize(
                     self._objectif, depart, method="L-BFGS-B", jac=True,
