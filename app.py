@@ -5,7 +5,7 @@ from plotly.offline import get_plotlyjs
 
 ROOT = Path(__file__).resolve().parent
 app = Flask(__name__, static_folder=str(ROOT / 'static'))
-app.config.update(MAX_CONTENT_LENGTH=100 * 1024 * 1024, TRUSTED_HOSTS=['127.0.0.1', 'localhost', '[::1]'])
+app.config.update(MAX_CONTENT_LENGTH=100 * 1024 * 1024, TRUSTED_HOSTS=['127.0.0.1', 'localhost', '129.104.253.55', '[::1]'])
 
 @app.get('/')
 def index():
@@ -24,4 +24,4 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Atelier GP — interface locale')
     parser.add_argument('--port', type=int, default=8000)
     args = parser.parse_args()
-    app.run(host='127.0.0.1', port=args.port, debug=False, threaded=True)
+    app.run(host='0.0.0.0', port=args.port, debug=False, threaded=True)
