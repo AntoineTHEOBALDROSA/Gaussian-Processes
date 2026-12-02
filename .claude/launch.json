@@ -4,8 +4,26 @@
     {
       "name": "gp-website",
       "runtimeExecutable": ".venv/bin/python",
-      "runtimeArgs": ["app.py", "--port", "8011"],
+      "runtimeArgs": [
+        "app.py",
+        "--port",
+        "8011"
+      ],
       "port": 8011
+    },
+    {
+      "name": "comparateur",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8012",
+        "--bind",
+        "127.0.0.1",
+        "--directory",
+        "comparateur"
+      ],
+      "port": 8012
     }
   ]
 }

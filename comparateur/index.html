@@ -1,0 +1,818 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comparateur de prédictions</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='5' cy='10' r='3' fill='%232a78d6'/><circle cx='11' cy='6' r='3' fill='%23eb6834'/></svg>">
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f6f6f4;
+  --surface: #fcfcfb;
+  --border: #e4e3df;
+  --border-strong: #cfcec8;
+  --text: #0b0b0b;
+  --text-2: #52514e;
+  --text-3: #8a8984;
+  --grid: #ecebe7;
+  --axis: #b9b8b2;
+  --s1: #2a78d6;   /* modèle 1 (X) */
+  --s2: #eb6834;   /* modèle 2 (Dav) */
+  --ref: #52514e;  /* vraie valeur / diagonale */
+  --hover: rgba(0,0,0,.04);
+  --radius: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #121211;
+    --surface: #1a1a19;
+    --border: #2c2c2a;
+    --border-strong: #3d3d3a;
+    --text: #f0efec;
+    --text-2: #c3c2b7;
+    --text-3: #8e8d86;
+    --grid: #262624;
+    --axis: #4a4a46;
+    --s1: #3987e5;
+    --s2: #d95926;
+    --ref: #c3c2b7;
+    --hover: rgba(255,255,255,.05);
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg); color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
+.num, td.n, .kpi .v { font-variant-numeric: tabular-nums; }
+header {
+  display: flex; align-items: center; gap: 16px;
+  padding: 14px 28px; border-bottom: 1px solid var(--border); background: var(--surface);
+  position: sticky; top: 0; z-index: 5;
+}
+header h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: -.01em; }
+header .file { color: var(--text-3); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+header .spacer { flex: 1; }
+main { max-width: 1280px; margin: 0 auto; padding: 24px 28px 64px; }
+button, select {
+  font: inherit; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 12px; cursor: pointer;
+}
+button:hover, select:hover { border-color: var(--text-3); }
+button.ghost { border-color: transparent; color: var(--text-2); }
+button.ghost:hover { background: var(--hover); }
+select { padding-right: 28px; appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%), linear-gradient(135deg, var(--text-3) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 55%, calc(100% - 10px) 55%; background-size: 5px 5px; background-repeat: no-repeat; }
+
+/* Zone de dépôt */
+#drop {
+  margin: 10vh auto 0; max-width: 560px; text-align: center;
+  border: 1.5px dashed var(--border-strong); border-radius: 16px; padding: 56px 32px; background: var(--surface);
+  transition: border-color .15s, background .15s;
+}
+#drop.over { border-color: var(--s1); background: var(--hover); }
+#drop h2 { margin: 0 0 6px; font-size: 18px; font-weight: 600; }
+#drop p { margin: 0 0 20px; color: var(--text-2); }
+#drop .hint { margin-top: 22px; font-size: 12.5px; color: var(--text-3); }
+#drop code { font-size: 12px; background: var(--hover); padding: 1px 5px; border-radius: 4px; }
+.err { color: #c62828; margin-top: 14px; }
+
+/* Barre de contrôle */
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 20px; }
+.seg { display: inline-flex; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 3px; }
+.seg button { border: 0; border-radius: 7px; padding: 6px 14px; color: var(--text-2); background: transparent; }
+.seg button[aria-pressed="true"] { background: var(--text); color: var(--surface); }
+.seg button .c { color: var(--text-3); font-size: 12px; margin-left: 6px; }
+.seg button[aria-pressed="true"] .c { color: inherit; opacity: .65; }
+.filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.filters label { font-size: 12.5px; color: var(--text-3); display: inline-flex; align-items: center; gap: 6px; }
+.filters select { padding: 4px 26px 4px 10px; font-size: 13px; }
+
+.legend { display: inline-flex; gap: 14px; font-size: 13px; color: var(--text-2); align-items: center; }
+.sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; }
+.sw.s1 { background: var(--s1); } .sw.s2 { background: var(--s2); }
+.sw.ref { background: transparent; border-top: 2px dashed var(--ref); border-radius: 0; height: 0; width: 14px; vertical-align: 3px; }
+
+/* Cartes */
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.card > h3 { margin: 0; padding: 14px 18px 0; font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.card > h3 .sub { color: var(--text-3); font-weight: 400; font-size: 12.5px; }
+.card > h3 .right { margin-left: auto; display: flex; gap: 10px; align-items: center; font-weight: 400; }
+.card > h3 select { font-size: 12.5px; padding: 3px 26px 3px 9px; }
+.section-title { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); margin: 32px 0 10px; font-weight: 600; }
+
+/* KPI */
+.kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; }
+.kpi { padding: 14px 16px; }
+.kpi .t { font-size: 12.5px; color: var(--text-2); margin-bottom: 8px; display: flex; justify-content: space-between; }
+.kpi .t .hint { color: var(--text-3); font-size: 11.5px; }
+.kpi .row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 2px 0; }
+.kpi .row .m { font-size: 12.5px; color: var(--text-2); display: flex; align-items: center; }
+.kpi .v { font-size: 16px; font-weight: 500; }
+.kpi .v.best { font-weight: 650; }
+.kpi .delta { margin-top: 8px; font-size: 12px; color: var(--text-3); border-top: 1px solid var(--border); padding-top: 7px; }
+.kpi .delta b { color: var(--text); font-weight: 600; }
+.kpi.wins .big { font-size: 26px; font-weight: 600; letter-spacing: -.02em; }
+.winbar { display: flex; height: 6px; border-radius: 3px; overflow: hidden; margin: 10px 0 6px; gap: 2px; }
+.winbar span:first-child { background: var(--s1); } .winbar span:last-child { background: var(--s2); }
+
+/* Graphiques */
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.plot { position: relative; height: 340px; margin: 6px 8px 8px; }
+.plot canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.tip {
+  position: fixed; pointer-events: none; z-index: 20; display: none;
+  background: var(--surface); color: var(--text); border: 1px solid var(--border-strong);
+  border-radius: 8px; padding: 8px 10px; font-size: 12.5px; box-shadow: 0 6px 24px rgba(0,0,0,.12); min-width: 150px;
+}
+.tip .h { font-weight: 600; margin-bottom: 4px; }
+.tip table { border-collapse: collapse; }
+.tip td { padding: 1px 0; } .tip td + td { padding-left: 14px; text-align: right; font-variant-numeric: tabular-nums; }
+.tip .k { color: var(--text-2); }
+.chip { cursor: pointer; user-select: none; padding: 2px 8px; border-radius: 6px; border: 1px solid var(--border); font-size: 12.5px; color: var(--text-2); }
+.chip.off { opacity: .4; text-decoration: line-through; }
+
+/* Tableaux */
+table.data { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.data th { text-align: right; font-weight: 500; color: var(--text-3); font-size: 12px; padding: 8px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; position: sticky; top: 0; background: var(--surface); }
+table.data td { text-align: right; padding: 7px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+table.data th:first-child, table.data td:first-child { text-align: left; }
+table.data tbody tr:hover { background: var(--hover); }
+table.data tr.sel { box-shadow: inset 3px 0 0 var(--text); }
+table.data tbody tr { cursor: default; }
+table.data .best { font-weight: 650; }
+table.data .muted { color: var(--text-3); }
+.overview tbody tr { cursor: pointer; }
+.th-group { text-align: center !important; color: var(--text-2) !important; }
+.tablewrap { max-height: 520px; overflow: auto; border-radius: 0 0 var(--radius) var(--radius); }
+.foot { padding: 10px 18px; display: flex; justify-content: space-between; align-items: center; color: var(--text-3); font-size: 12.5px; border-top: 1px solid var(--border); }
+
+details.cols { font-size: 13px; color: var(--text-2); }
+details.cols summary { cursor: pointer; color: var(--text-3); font-size: 12.5px; list-style: none; }
+details.cols summary::-webkit-details-marker { display: none; }
+details.cols .inner { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+details.cols label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-3); }
+
+@media (max-width: 1100px) { .kpis { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 820px) { .grid2 { grid-template-columns: 1fr; } .kpis { grid-template-columns: repeat(2, 1fr); } main { padding: 16px; } header { padding: 12px 16px; } }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Comparateur de prédictions</h1>
+  <span class="file" id="fileName"></span>
+  <span class="spacer"></span>
+  <span class="legend" id="hdrLegend" hidden></span>
+  <button id="btnOpen" class="ghost" hidden>Changer de fichier</button>
+</header>
+
+<main>
+  <section id="drop">
+    <h2>Déposer un fichier Excel</h2>
+    <p>Une feuille par jeu : apprentissage, test, test hors domaine.</p>
+    <button id="btnPick">Choisir un fichier…</button>
+    <input type="file" id="file" accept=".xlsx,.xlsm" hidden>
+    <div class="hint">Colonnes attendues : <code>Yàpredire</code>, <code>Ypred_X</code>, <code>Ypred_Dav</code> (détection automatique, modifiable ensuite).<br>Le fichier est lu localement dans le navigateur, rien n’est envoyé.</div>
+    <div class="err" id="err"></div>
+  </section>
+
+  <section id="app" hidden>
+    <div class="bar">
+      <div class="seg" id="tabs" role="tablist"></div>
+      <div class="filters" id="filters"></div>
+      <span class="spacer" style="flex:1"></span>
+      <details class="cols" id="colsBox">
+        <summary>Colonnes ▾</summary>
+        <div class="inner">
+          <label>Vraie valeur <select id="colY"></select></label>
+          <label>Modèle 1 <select id="colA"></select></label>
+          <label>Modèle 2 <select id="colB"></select></label>
+        </div>
+      </details>
+    </div>
+
+    <div class="kpis" id="kpis"></div>
+
+    <div class="section-title">Graphiques</div>
+    <div class="grid2">
+      <div class="card">
+        <h3>Prédit vs réel <span class="sub">idéal : sur la diagonale</span>
+          <span class="right" id="parityChips"></span></h3>
+        <div class="plot" id="pParity"></div>
+      </div>
+      <div class="card">
+        <h3>Erreur (prédit − réel) en fonction de <select id="resX"></select>
+          <span class="right" id="resChips"></span></h3>
+        <div class="plot" id="pRes"></div>
+      </div>
+      <div class="card">
+        <h3>Distribution des erreurs <span class="sub">prédit − réel</span></h3>
+        <div class="plot" id="pHist"></div>
+      </div>
+      <div class="card">
+        <h3>RMSE par <select id="grpBy"></select></h3>
+        <div class="plot" id="pGroup"></div>
+      </div>
+    </div>
+
+    <div class="section-title">Vue d’ensemble des jeux</div>
+    <div class="card">
+      <div class="tablewrap" style="max-height:none">
+        <table class="data overview" id="overview"></table>
+      </div>
+    </div>
+
+    <div class="section-title">Points</div>
+    <div class="card">
+      <h3>Détail par point <span class="sub" id="ptsCount"></span>
+        <span class="right">Trier par <select id="sortBy">
+          <option value="ea">|Erreur modèle 1| décroissante</option>
+          <option value="eb">|Erreur modèle 2| décroissante</option>
+          <option value="diff">Plus grand écart entre modèles</option>
+          <option value="id">Ordre du fichier</option>
+        </select></span></h3>
+      <div class="tablewrap" style="margin-top:12px"><table class="data" id="points"></table></div>
+      <div class="foot"><span id="ptsInfo"></span><button id="more" class="ghost">Afficher plus</button></div>
+    </div>
+  </section>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+"use strict";
+/* ===================== Lecture XLSX (zip + XML, sans dépendance) ===================== */
+async function unzip(buf) {
+  const dv = new DataView(buf), u8 = new Uint8Array(buf);
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("Ce fichier n’est pas un .xlsx valide.");
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const files = {}, dec = new TextDecoder();
+  for (let k = 0; k < count; k++) {
+    const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+    const nlen = dv.getUint16(p + 28, true), elen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
+    const loc = dv.getUint32(p + 42, true);
+    const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
+    files[name] = { method, csize, loc };
+    p += 46 + nlen + elen + clen;
+  }
+  return async (name) => {
+    const f = files[name]; if (!f) return null;
+    const start = f.loc + 30 + dv.getUint16(f.loc + 26, true) + dv.getUint16(f.loc + 28, true);
+    const data = u8.subarray(start, start + f.csize);
+    if (f.method === 0) return dec.decode(data);
+    const s = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return await new Response(s).text();
+  };
+}
+const xml = (t) => new DOMParser().parseFromString(t, "application/xml");
+const tags = (n, t) => n.getElementsByTagNameNS("*", t);
+function colIdx(ref) { let n = 0; for (const ch of ref) { const c = ch.charCodeAt(0); if (c < 65 || c > 90) break; n = n * 26 + c - 64; } return n - 1; }
+
+async function readXlsx(buf) {
+  const get = await unzip(buf);
+  const wb = xml(await get("xl/workbook.xml"));
+  const rels = xml(await get("xl/_rels/workbook.xml.rels"));
+  const relMap = {};
+  for (const r of tags(rels, "Relationship")) relMap[r.getAttribute("Id")] = r.getAttribute("Target");
+  const ssTxt = await get("xl/sharedStrings.xml");
+  const ss = [];
+  if (ssTxt) for (const si of tags(xml(ssTxt), "si")) ss.push([...tags(si, "t")].map(t => t.textContent).join(""));
+  const sheets = [];
+  for (const s of tags(wb, "sheet")) {
+    const rid = s.getAttribute("r:id") || s.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+    let target = relMap[rid]; if (!target) continue;
+    target = target.startsWith("/") ? target.slice(1) : "xl/" + target.replace(/^\.\//, "");
+    const doc = xml(await get(target));
+    const rows = [];
+    for (const r of tags(doc, "row")) {
+      const row = [];
+      for (const c of tags(r, "c")) {
+        const t = c.getAttribute("t"), ref = c.getAttribute("r");
+        const vEl = tags(c, "v")[0];
+        let v = null;
+        if (t === "s") v = vEl ? ss[+vEl.textContent] : null;
+        else if (t === "inlineStr") v = [...tags(c, "t")].map(x => x.textContent).join("");
+        else if (t === "str" || t === "e") v = vEl ? vEl.textContent : null;
+        else if (t === "b") v = vEl ? (vEl.textContent === "1") : null;
+        else if (vEl) { const n = parseFloat(vEl.textContent); v = Number.isFinite(n) ? n : vEl.textContent; }
+        row[ref ? colIdx(ref) : row.length] = v;
+      }
+      rows.push(row);
+    }
+    sheets.push({ name: s.getAttribute("name"), rows });
+  }
+  return sheets;
+}
+
+/* ===================== Préparation des données ===================== */
+const norm = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]/g, "");
+function prettySheet(n) {
+  const k = norm(n);
+  if (k.includes("hors")) return "Test hors domaine";
+  if (k.startsWith("apprent") || k === "train") return "Apprentissage";
+  if (k === "test") return "Test";
+  return n.replace(/([a-z])([A-Z])/g, "$1 $2");
+}
+function toTable(sheet) {
+  const rows = sheet.rows.filter(r => r && r.some(v => v !== null && v !== undefined && v !== ""));
+  if (!rows.length) return null;
+  const header = rows[0].map((h, i) => (h === null || h === undefined || h === "") ? `Col${i + 1}` : String(h));
+  const recs = rows.slice(1).map(r => header.map((_, i) => r[i] ?? null));
+  return { name: sheet.name, label: prettySheet(sheet.name), header, recs };
+}
+function guessCols(header) {
+  const n = header.map(norm);
+  const find = (pred) => { const i = n.findIndex(pred); return i < 0 ? null : header[i]; };
+  const y = find(h => h.includes("apredire") || h === "y" || h === "ytrue" || h.includes("vrai") || h.includes("reel")) ;
+  const preds = header.filter((h, i) => n[i].startsWith("ypred") || n[i].includes("pred"));
+  let a = find(h => h === "ypredx") || preds.find(h => h !== y && !norm(h).includes("dav")) || null;
+  let b = find(h => h === "ypreddav") || preds.find(h => h !== y && h !== a) || null;
+  return { y, a, b };
+}
+const modelName = (col) => { const m = String(col).match(/pred[_\s-]*(.+)$/i); return m ? m[1] : col; };
+
+/* ===================== Métriques ===================== */
+function metrics(y, p) {
+  const n = y.length; if (!n) return null;
+  let se = 0, ae = 0, mx = 0, b = 0, ym = 0, ape = 0, napE = 0;
+  for (let i = 0; i < n; i++) ym += y[i]; ym /= n;
+  let sst = 0;
+  for (let i = 0; i < n; i++) {
+    const e = p[i] - y[i];
+    se += e * e; ae += Math.abs(e); b += e; mx = Math.max(mx, Math.abs(e));
+    sst += (y[i] - ym) ** 2;
+    if (y[i] !== 0) { ape += Math.abs(e / y[i]); napE++; }
+  }
+  return { n, rmse: Math.sqrt(se / n), mae: ae / n, max: mx, bias: b / n, r2: sst > 0 ? 1 - se / sst : NaN, mape: napE ? 100 * ape / napE : NaN };
+}
+function fmt(v, d = 4) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "—";
+  if (typeof v !== "number") return String(v);
+  if (v === 0) return "0";
+  const a = Math.abs(v);
+  if (a >= 1e5 || a < 1e-3) {
+    const [m, e] = v.toExponential(2).split("e"), sup = { "-": "⁻", "0": "⁰", "1": "¹", "2": "²", "3": "³", "4": "⁴", "5": "⁵", "6": "⁶", "7": "⁷", "8": "⁸", "9": "⁹" };
+    return m.replace(".", ",") + " × 10" + [...String(+e)].map(c => sup[c]).join("");
+  }
+  return Number(v.toPrecision(d)).toLocaleString("fr-FR", { maximumFractionDigits: 6 });
+}
+const pct = (v, d = 1) => Number.isFinite(v) ? v.toLocaleString("fr-FR", { maximumFractionDigits: d, minimumFractionDigits: d }) + " %" : "—";
+
+/* ===================== État ===================== */
+const S = { tables: [], cur: 0, cols: {}, filters: {}, hidden: { a: false, b: false }, sort: "ea", limit: 100, resX: null, grpBy: null, fileName: "" };
+const $ = (id) => document.getElementById(id);
+
+function currentRows(t) {
+  const iy = t.header.indexOf(S.cols.y), ia = t.header.indexOf(S.cols.a), ib = t.header.indexOf(S.cols.b);
+  const fIdx = Object.entries(S.filters).filter(([, v]) => v !== "").map(([k, v]) => [t.header.indexOf(k), v]).filter(([i]) => i >= 0);
+  const out = [];
+  t.recs.forEach((r, k) => {
+    const y = r[iy], a = r[ia], b = r[ib];
+    if (typeof y !== "number" || typeof a !== "number" || typeof b !== "number") return;
+    for (const [i, v] of fIdx) if (String(r[i]) !== v) return;
+    out.push({ k, r, y, a, b, ea: a - y, eb: b - y });
+  });
+  return out;
+}
+function categoricalCols(t) {
+  const skip = new Set([S.cols.y, S.cols.a, S.cols.b]);
+  return t.header.filter((h, i) => {
+    if (skip.has(h) || norm(h) === "id") return false;
+    const vals = new Set(); let allNum = true;
+    for (const r of t.recs) { vals.add(r[i]); if (typeof r[i] !== "number") allNum = false; if (vals.size > 12) return false; }
+    return vals.size >= 2 && (vals.size <= 12 || !allNum);
+  });
+}
+function numericCols(t) {
+  const skip = new Set([S.cols.a, S.cols.b]);
+  return t.header.filter((h, i) => !skip.has(h) && norm(h) !== "id" && t.recs.length && t.recs.every(r => r[i] === null || typeof r[i] === "number"));
+}
+
+/* ===================== Chargement ===================== */
+async function load(file) {
+  $("err").textContent = "";
+  try {
+    const sheets = await readXlsx(await file.arrayBuffer());
+    const tables = sheets.map(toTable).filter(Boolean);
+    if (!tables.length) throw new Error("Aucune feuille exploitable.");
+    S.tables = tables; S.cur = 0; S.filters = {}; S.fileName = file.name; S.limit = 100;
+    S.cols = guessCols(tables[0].header);
+    if (!S.cols.y || !S.cols.a || !S.cols.b) {
+      const h = tables[0].header;
+      S.cols = { y: S.cols.y || h[h.length - 3], a: S.cols.a || h[h.length - 1], b: S.cols.b || h[h.length - 2] };
+    }
+    S.resX = S.cols.y; S.grpBy = null;
+    $("drop").hidden = true; $("app").hidden = false; $("btnOpen").hidden = false; $("hdrLegend").hidden = false;
+    $("fileName").textContent = file.name;
+    setupColSelects();
+    renderAll();
+  } catch (e) {
+    console.error(e);
+    $("err").textContent = "Lecture impossible : " + e.message;
+  }
+}
+function setupColSelects() {
+  const h = S.tables[0].header;
+  for (const [id, key] of [["colY", "y"], ["colA", "a"], ["colB", "b"]]) {
+    const sel = $(id);
+    sel.innerHTML = h.map(c => `<option${c === S.cols[key] ? " selected" : ""}>${esc(c)}</option>`).join("");
+    sel.onchange = () => { S.cols[key] = sel.value; if (key === "y") S.resX = sel.value; renderAll(); };
+  }
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+/* ===================== Rendu ===================== */
+const names = () => ({ a: modelName(S.cols.a), b: modelName(S.cols.b), y: S.cols.y });
+
+function renderAll() {
+  const N = names();
+  $("hdrLegend").innerHTML = `<span><span class="sw s1"></span>${esc(N.a)}</span><span><span class="sw s2"></span>${esc(N.b)}</span>`;
+  renderTabs(); renderFilters(); renderCurrent(); renderOverview();
+}
+function renderTabs() {
+  $("tabs").innerHTML = S.tables.map((t, i) => {
+    const n = currentRows(t).length;
+    return `<button role="tab" aria-pressed="${i === S.cur}" data-i="${i}">${esc(t.label)}<span class="c">${n.toLocaleString("fr-FR")}</span></button>`;
+  }).join("");
+  for (const b of $("tabs").children) b.onclick = () => { S.cur = +b.dataset.i; S.limit = 100; renderAll(); };
+}
+function renderFilters() {
+  const t0 = S.tables[0];
+  const cats = categoricalCols(t0);
+  $("filters").innerHTML = cats.map(c => {
+    const vals = [...new Set(S.tables.flatMap(t => { const i = t.header.indexOf(c); return i < 0 ? [] : t.recs.map(r => r[i]); }))]
+      .filter(v => v !== null).sort((x, y) => (typeof x === "number" && typeof y === "number") ? x - y : String(x).localeCompare(String(y)));
+    const cur = S.filters[c] ?? "";
+    return `<label>${esc(c)} <select data-c="${esc(c)}"><option value="">Tous</option>${vals.map(v => `<option${String(v) === cur ? " selected" : ""}>${esc(v)}</option>`).join("")}</select></label>`;
+  }).join("") + (Object.values(S.filters).some(v => v) ? `<button class="ghost" id="clearF" style="font-size:12.5px;padding:4px 8px">Réinitialiser</button>` : "");
+  for (const s of $("filters").querySelectorAll("select")) s.onchange = () => { S.filters[s.dataset.c] = s.value; S.limit = 100; renderAll(); };
+  const c = $("clearF"); if (c) c.onclick = () => { S.filters = {}; renderAll(); };
+}
+
+function renderCurrent() {
+  const t = S.tables[S.cur], rows = currentRows(t), N = names();
+  const y = rows.map(r => r.y), ma = metrics(y, rows.map(r => r.a)), mb = metrics(y, rows.map(r => r.b));
+  renderKpis(rows, ma, mb, N);
+  renderParity(rows, N);
+  renderResiduals(t, rows, N);
+  renderHist(rows, N);
+  renderGroups(t, rows, N);
+  renderPoints(t, rows, N);
+}
+
+function renderKpis(rows, ma, mb, N) {
+  if (!ma) { $("kpis").innerHTML = `<div class="card kpi" style="grid-column:1/-1;color:var(--text-3)">Aucun point pour cette sélection.</div>`; return; }
+  const defs = [
+    ["RMSE", "rmse", "plus bas = mieux", -1],
+    ["MAE", "mae", "plus bas = mieux", -1],
+    ["Erreur max", "max", "|prédit − réel|", -1],
+    ["R²", "r2", "plus haut = mieux", 1],
+    ["Biais", "bias", "moyenne (prédit − réel)", 0],
+  ];
+  let html = defs.map(([label, k, hint, dir]) => {
+    const va = ma[k], vb = mb[k];
+    let bestA = false, bestB = false, delta = "";
+    if (dir !== 0) {
+      bestA = dir < 0 ? va < vb : va > vb; bestB = dir < 0 ? vb < va : vb > va;
+      if (va === vb) bestA = bestB = false;
+    } else { bestA = Math.abs(va) < Math.abs(vb); bestB = Math.abs(vb) < Math.abs(va); }
+    if (dir < 0 && va !== vb && Math.max(va, vb) > 0) {
+      const w = bestA ? N.a : N.b, r = 100 * (1 - Math.min(va, vb) / Math.max(va, vb));
+      delta = `<b>${esc(w)}</b> ${pct(r, 0)} plus bas`;
+    } else if (dir > 0 && va !== vb) {
+      delta = `<b>${esc(bestA ? N.a : N.b)}</b> +${fmt(Math.abs(va - vb), 3)}`;
+    } else if (dir === 0) {
+      delta = `<b>${esc(bestA ? N.a : N.b)}</b> plus proche de 0`;
+    } else delta = "Égalité";
+    return `<div class="card kpi"><div class="t">${label}<span class="hint">${hint}</span></div>
+      <div class="row"><span class="m"><span class="sw s1"></span>${esc(N.a)}</span><span class="v ${bestA ? "best" : ""}">${fmt(va)}</span></div>
+      <div class="row"><span class="m"><span class="sw s2"></span>${esc(N.b)}</span><span class="v ${bestB ? "best" : ""}">${fmt(vb)}</span></div>
+      <div class="delta">${delta}</div></div>`;
+  }).join("");
+  let wa = 0, wb = 0;
+  for (const r of rows) { const a = Math.abs(r.ea), b = Math.abs(r.eb); if (a < b) wa++; else if (b < a) wb++; }
+  const tot = wa + wb || 1;
+  html += `<div class="card kpi wins"><div class="t">Point par point<span class="hint">qui est le plus proche</span></div>
+    <div class="row"><span class="m"><span class="sw s1"></span>${esc(N.a)}</span><span class="v ${wa > wb ? "best" : ""}">${pct(100 * wa / rows.length, 0)}</span></div>
+    <div class="row"><span class="m"><span class="sw s2"></span>${esc(N.b)}</span><span class="v ${wb > wa ? "best" : ""}">${pct(100 * wb / rows.length, 0)}</span></div>
+    <div class="winbar"><span style="flex:${wa / tot}"></span><span style="flex:${wb / tot}"></span></div></div>`;
+  $("kpis").innerHTML = html;
+}
+
+/* ===================== Moteur de tracé (canvas) ===================== */
+const css = (v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function niceTicks(lo, hi, n = 6) {
+  if (!(hi > lo)) { hi = lo + 1; }
+  const step0 = (hi - lo) / n, mag = 10 ** Math.floor(Math.log10(step0)), r = step0 / mag;
+  const step = (r < 1.5 ? 1 : r < 3 ? 2 : r < 7 ? 5 : 10) * mag;
+  const out = []; for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) out.push(+v.toFixed(12));
+  return out;
+}
+const tickFmt = (v) => Math.abs(v) >= 1e4 || (Math.abs(v) < 1e-3 && v !== 0) ? v.toExponential(1) : Number(v.toPrecision(6)).toLocaleString("fr-FR");
+
+class Plot {
+  constructor(el) {
+    this.el = el;
+    this.base = document.createElement("canvas"); this.over = document.createElement("canvas");
+    el.append(this.base, this.over);
+    new ResizeObserver(() => this.draw()).observe(el);
+    this.over.addEventListener("mousemove", (e) => this.move(e));
+    this.over.addEventListener("mouseleave", () => { this.clearOver(); hideTip(); });
+  }
+  set(spec) { this.spec = spec; this.draw(); }
+  frame() {
+    const dpr = window.devicePixelRatio || 1, w = this.el.clientWidth, h = this.el.clientHeight;
+    for (const c of [this.base, this.over]) { c.width = w * dpr; c.height = h * dpr; c.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0); }
+    const m = { l: 58, r: 14, t: 10, b: this.spec.xCats ? 44 : 38 };
+    return { w, h, m, pw: w - m.l - m.r, ph: h - m.t - m.b };
+  }
+  draw() {
+    if (!this.spec || !this.el.clientWidth) return;
+    const F = this.F = this.frame(), sp = this.spec, ctx = this.base.getContext("2d");
+    const { m, pw, ph } = F;
+    const [x0, x1] = sp.x || [0, 1], [y0, y1] = sp.y;
+    const sx = sp.xCats ? null : (v) => m.l + (v - x0) / (x1 - x0) * pw;
+    const sy = (v) => m.t + ph - (v - y0) / (y1 - y0) * ph;
+    this.sx = sx; this.sy = sy;
+    ctx.font = "11.5px ui-sans-serif, system-ui, sans-serif";
+    ctx.fillStyle = css("--text-3"); ctx.strokeStyle = css("--grid"); ctx.lineWidth = 1;
+    // grille + axes Y
+    ctx.textAlign = "right"; ctx.textBaseline = "middle";
+    for (const v of niceTicks(y0, y1, 6)) { const py = Math.round(sy(v)) + .5; ctx.beginPath(); ctx.moveTo(m.l, py); ctx.lineTo(m.l + pw, py); ctx.stroke(); ctx.fillText(tickFmt(v), m.l - 8, py); }
+    ctx.textAlign = "center"; ctx.textBaseline = "top";
+    if (sx) for (const v of niceTicks(x0, x1, Math.max(3, Math.floor(pw / 80)))) { const px = Math.round(sx(v)) + .5; ctx.beginPath(); ctx.moveTo(px, m.t); ctx.lineTo(px, m.t + ph); ctx.stroke(); ctx.fillText(tickFmt(v), px, m.t + ph + 7); }
+    ctx.strokeStyle = css("--axis"); ctx.beginPath(); ctx.moveTo(m.l, m.t + ph + .5); ctx.lineTo(m.l + pw, m.t + ph + .5); ctx.stroke();
+    // titres d’axes
+    ctx.fillStyle = css("--text-2");
+    if (sp.xLabel) { ctx.textAlign = "right"; ctx.textBaseline = "bottom"; ctx.fillText(sp.xLabel, m.l + pw, F.h - 2); }
+    if (sp.yLabel) { ctx.save(); ctx.translate(12, m.t); ctx.rotate(-Math.PI / 2); ctx.textAlign = "right"; ctx.textBaseline = "middle"; ctx.fillText(sp.yLabel, 0, 0); ctx.restore(); }
+    ctx.save(); ctx.beginPath(); ctx.rect(m.l, m.t, pw, ph); ctx.clip();
+    sp.draw(ctx, sx, sy, F);
+    ctx.restore();
+    if (sp.after) sp.after(ctx, sx, sy, F);
+  }
+  clearOver() { if (!this.F) return; const c = this.over.getContext("2d"); c.clearRect(0, 0, this.F.w, this.F.h); }
+  move(e) {
+    if (!this.spec || !this.spec.hit) return;
+    const rect = this.over.getBoundingClientRect(), mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    this.clearOver();
+    const res = this.spec.hit(mx, my, this.sx, this.sy, this.F);
+    if (!res) { hideTip(); return; }
+    if (res.paint) res.paint(this.over.getContext("2d"));
+    showTip(res.html, e.clientX, e.clientY);
+  }
+}
+const tip = $("tip");
+function showTip(html, x, y) {
+  tip.innerHTML = html; tip.style.display = "block";
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.min(x + 14, innerWidth - w - 8) + "px";
+  tip.style.top = (y + h + 20 > innerHeight ? y - h - 12 : y + 14) + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+const P = {};
+
+function extent(arrs, pad = .04) {
+  let lo = Infinity, hi = -Infinity;
+  for (const a of arrs) for (const v of a) { if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (!Number.isFinite(lo)) return [0, 1];
+  if (lo === hi) { lo -= 1; hi += 1; }
+  const d = (hi - lo) * pad; return [lo - d, hi + d];
+}
+function chips(el, N, cb) {
+  el.innerHTML = `<span class="chip ${S.hidden.a ? "off" : ""}" data-k="a"><span class="sw s1"></span>${esc(N.a)}</span><span class="chip ${S.hidden.b ? "off" : ""}" data-k="b"><span class="sw s2"></span>${esc(N.b)}</span>`;
+  for (const c of el.children) c.onclick = () => { S.hidden[c.dataset.k] = !S.hidden[c.dataset.k]; renderCurrent(); };
+}
+function pointTip(t, r, N) {
+  const extra = t.header.filter(h => ![S.cols.y, S.cols.a, S.cols.b].includes(h)).map(h => `<tr><td class="k">${esc(h)}</td><td>${esc(fmt(r.r[t.header.indexOf(h)]))}</td></tr>`).join("");
+  return `<table>${extra}
+    <tr><td class="k" style="padding-top:6px">${esc(N.y)}</td><td style="padding-top:6px"><b>${fmt(r.y, 6)}</b></td></tr>
+    <tr><td class="k"><span class="sw s1"></span>${esc(N.a)}</td><td>${fmt(r.a, 6)} <span class="k">(${r.ea >= 0 ? "+" : ""}${fmt(r.ea, 3)})</span></td></tr>
+    <tr><td class="k"><span class="sw s2"></span>${esc(N.b)}</td><td>${fmt(r.b, 6)} <span class="k">(${r.eb >= 0 ? "+" : ""}${fmt(r.eb, 3)})</span></td></tr></table>`;
+}
+function scatterHit(rows, getX, keys, t, N) {
+  return (mx, my, sx, sy) => {
+    let best = null, bd = 144;
+    for (const r of rows) for (const k of keys) {
+      if (S.hidden[k]) continue;
+      const dx = sx(getX(r)) - mx, dy = sy(k === "a" ? r.yA : r.yB) - my, d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; best = { r, k }; }
+    }
+    if (!best) return null;
+    const r = best.r;
+    return {
+      html: pointTip(t, r, N),
+      paint: (c) => {
+        for (const k of keys) {
+          if (S.hidden[k]) continue;
+          c.beginPath(); c.arc(sx(getX(r)), sy(k === "a" ? r.yA : r.yB), 5.5, 0, 7);
+          c.fillStyle = css(k === "a" ? "--s1" : "--s2"); c.fill(); c.lineWidth = 2; c.strokeStyle = css("--surface"); c.stroke();
+        }
+      },
+    };
+  };
+}
+function drawDots(ctx, rows, getX, sx, sy, n) {
+  const rad = n > 3000 ? 2 : n > 800 ? 2.6 : 3.4, alpha = n > 3000 ? .45 : n > 800 ? .6 : .8;
+  ctx.globalAlpha = alpha;
+  for (const k of ["b", "a"]) {
+    if (S.hidden[k]) continue;
+    ctx.fillStyle = css(k === "a" ? "--s1" : "--s2");
+    ctx.beginPath();
+    for (const r of rows) { const x = sx(getX(r)), y = sy(k === "a" ? r.yA : r.yB); ctx.moveTo(x + rad, y); ctx.arc(x, y, rad, 0, 7); }
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function renderParity(rows, N) {
+  P.parity ??= new Plot($("pParity"));
+  chips($("parityChips"), N);
+  const pts = rows.map(r => ({ ...r, yA: r.a, yB: r.b }));
+  const dom = extent([rows.map(r => r.y), S.hidden.a ? [] : rows.map(r => r.a), S.hidden.b ? [] : rows.map(r => r.b)]);
+  P.parity.set({
+    x: dom, y: dom, xLabel: `${N.y} (réel) →`, yLabel: "Prédit →",
+    draw(ctx, sx, sy) {
+      ctx.setLineDash([5, 4]); ctx.strokeStyle = css("--ref"); ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(sx(dom[0]), sy(dom[0])); ctx.lineTo(sx(dom[1]), sy(dom[1])); ctx.stroke(); ctx.setLineDash([]);
+      drawDots(ctx, pts, r => r.y, sx, sy, rows.length);
+    },
+    hit: scatterHit(pts, r => r.y, ["a", "b"], S.tables[S.cur], N),
+  });
+}
+
+function renderResiduals(t, rows, N) {
+  P.res ??= new Plot($("pRes"));
+  chips($("resChips"), N);
+  const opts = numericCols(t);
+  if (!opts.includes(S.resX)) S.resX = S.cols.y;
+  $("resX").innerHTML = opts.map(o => `<option${o === S.resX ? " selected" : ""}>${esc(o)}</option>`).join("");
+  $("resX").onchange = () => { S.resX = $("resX").value; renderCurrent(); };
+  const ix = t.header.indexOf(S.resX);
+  const gx = (r) => r.r[ix];
+  const pts = rows.filter(r => typeof gx(r) === "number").map(r => ({ ...r, yA: r.ea, yB: r.eb }));
+  const xd = extent([pts.map(gx)]);
+  let yd = extent([S.hidden.a ? [] : pts.map(r => r.ea), S.hidden.b ? [] : pts.map(r => r.eb)]);
+  const ym = Math.max(Math.abs(yd[0]), Math.abs(yd[1])); yd = [-ym, ym];
+  P.res.set({
+    x: xd, y: yd, xLabel: `${S.resX} →`, yLabel: "Erreur →",
+    draw(ctx, sx, sy) {
+      ctx.strokeStyle = css("--ref"); ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(sx(xd[0]), sy(0)); ctx.lineTo(sx(xd[1]), sy(0)); ctx.stroke(); ctx.setLineDash([]);
+      drawDots(ctx, pts, gx, sx, sy, pts.length);
+    },
+    hit: scatterHit(pts, gx, ["a", "b"], t, N),
+  });
+}
+
+function quantile(sorted, q) { if (!sorted.length) return 0; const i = (sorted.length - 1) * q, lo = Math.floor(i); return sorted[lo] + (sorted[Math.min(lo + 1, sorted.length - 1)] - sorted[lo]) * (i - lo); }
+function renderHist(rows, N) {
+  P.hist ??= new Plot($("pHist"));
+  if (!rows.length) { P.hist.set({ x: [0, 1], y: [0, 1], draw() {} }); return; }
+  const absE = rows.flatMap(r => [Math.abs(r.ea), Math.abs(r.eb)]).sort((a, b) => a - b);
+  const lim = quantile(absE, .99) || absE[absE.length - 1] || 1;
+  const nb = Math.max(10, Math.min(50, Math.round(Math.sqrt(rows.length) * 1.2)));
+  const w = 2 * lim / nb;
+  const bin = (e) => Math.min(nb - 1, Math.max(0, Math.floor((e + lim) / w)));
+  const ca = new Array(nb).fill(0), cb = new Array(nb).fill(0);
+  for (const r of rows) { ca[bin(r.ea)]++; cb[bin(r.eb)]++; }
+  const ymax = Math.max(...ca, ...cb) * 1.08;
+  const step = (ctx, cnt, sx, sy) => {
+    ctx.beginPath(); ctx.moveTo(sx(-lim), sy(0));
+    for (let i = 0; i < nb; i++) { const x0 = -lim + i * w; ctx.lineTo(sx(x0), sy(cnt[i])); ctx.lineTo(sx(x0 + w), sy(cnt[i])); }
+    ctx.lineTo(sx(lim), sy(0));
+  };
+  P.hist.set({
+    x: [-lim, lim], y: [0, ymax], xLabel: "Erreur (extrêmes regroupés aux bords) →", yLabel: "Nombre de points →",
+    draw(ctx, sx, sy) {
+      for (const [k, cnt] of [["b", cb], ["a", ca]]) {
+        const col = css(k === "a" ? "--s1" : "--s2");
+        step(ctx, cnt, sx, sy); ctx.globalAlpha = .12; ctx.fillStyle = col; ctx.fill(); ctx.globalAlpha = 1;
+        step(ctx, cnt, sx, sy); ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.lineJoin = "round"; ctx.stroke();
+      }
+      ctx.strokeStyle = css("--ref"); ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(sx(0), sy(0)); ctx.lineTo(sx(0), sy(ymax)); ctx.stroke(); ctx.setLineDash([]);
+    },
+    hit(mx, my, sx, sy, F) {
+      if (mx < F.m.l || mx > F.m.l + F.pw) return null;
+      const v = -lim + (mx - F.m.l) / F.pw * 2 * lim, i = bin(v), x0 = -lim + i * w;
+      return {
+        html: `<div class="h">Erreur entre ${fmt(x0, 3)} et ${fmt(x0 + w, 3)}</div><table>
+          <tr><td class="k"><span class="sw s1"></span>${esc(N.a)}</td><td>${ca[i]} pts</td></tr>
+          <tr><td class="k"><span class="sw s2"></span>${esc(N.b)}</td><td>${cb[i]} pts</td></tr></table>`,
+        paint(c) { c.fillStyle = css("--hover"); c.fillRect(sx(x0), F.m.t, sx(x0 + w) - sx(x0), F.ph); },
+      };
+    },
+  });
+}
+
+function rrect(ctx, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h);
+  ctx.beginPath(); ctx.moveTo(x, y + h); ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r); ctx.lineTo(x + w, y + h); ctx.closePath();
+}
+function renderGroups(t, rows, N) {
+  P.grp ??= new Plot($("pGroup"));
+  const cats = categoricalCols(t);
+  const opts = ["(aucun)", ...cats];
+  if (!S.grpBy || !opts.includes(S.grpBy)) S.grpBy = cats[0] || "(aucun)";
+  $("grpBy").innerHTML = opts.map(o => `<option${o === S.grpBy ? " selected" : ""}>${esc(o)}</option>`).join("");
+  $("grpBy").onchange = () => { S.grpBy = $("grpBy").value; renderCurrent(); };
+  const gi = t.header.indexOf(S.grpBy);
+  const groups = new Map();
+  for (const r of rows) { const g = gi < 0 ? "Tous" : r.r[gi]; if (!groups.has(g)) groups.set(g, []); groups.get(g).push(r); }
+  const keys = [...groups.keys()].sort((x, y) => (typeof x === "number" && typeof y === "number") ? x - y : String(x).localeCompare(String(y)));
+  const data = keys.map(g => { const rs = groups.get(g), y = rs.map(r => r.y); return { g, n: rs.length, a: metrics(y, rs.map(r => r.a)).rmse, b: metrics(y, rs.map(r => r.b)).rmse }; });
+  const ymax = Math.max(1e-12, ...data.flatMap(d => [d.a, d.b])) * 1.12;
+  const geom = (F) => {
+    const slot = F.pw / Math.max(1, data.length), bw = Math.min(36, (slot * .7 - 2) / 2);
+    return data.map((d, i) => { const cx = F.m.l + slot * (i + .5); return { d, cx, xa: cx - bw - 1, xb: cx + 1, bw, slot }; });
+  };
+  P.grp.set({
+    xCats: true, y: [0, ymax], yLabel: "RMSE →", xLabel: S.grpBy === "(aucun)" ? "" : `${S.grpBy}`,
+    draw(ctx, sx, sy, F) {
+      for (const b of geom(F)) for (const [k, x] of [["a", b.xa], ["b", b.xb]]) {
+        const v = b.d[k], top = sy(v);
+        const hh = Math.max(2, sy(0) - top); rrect(ctx, x, sy(0) - hh, b.bw, hh, 4); ctx.fillStyle = css(k === "a" ? "--s1" : "--s2"); ctx.fill();
+      }
+    },
+    after(ctx, sx, sy, F) {
+      ctx.fillStyle = css("--text-2"); ctx.textAlign = "center"; ctx.textBaseline = "top"; ctx.font = "12px ui-sans-serif, system-ui, sans-serif";
+      for (const b of geom(F)) ctx.fillText(String(b.d.g), b.cx, F.m.t + F.ph + 8);
+    },
+    hit(mx, my, sx, sy, F) {
+      const b = geom(F).find(b => Math.abs(mx - b.cx) <= b.slot / 2);
+      if (!b || my < F.m.t || my > F.m.t + F.ph) return null;
+      const d = b.d, gain = d.a !== d.b ? `${esc(d.a < d.b ? N.a : N.b)} ${pct(100 * (1 - Math.min(d.a, d.b) / Math.max(d.a, d.b)), 0)} plus bas` : "Égalité";
+      return {
+        html: `<div class="h">${esc(S.grpBy === "(aucun)" ? "Tous les points" : `${S.grpBy} = ${d.g}`)} · ${d.n} pts</div><table>
+          <tr><td class="k"><span class="sw s1"></span>${esc(N.a)}</td><td${d.a <= d.b ? ' style="font-weight:650"' : ""}>${fmt(d.a)}</td></tr>
+          <tr><td class="k"><span class="sw s2"></span>${esc(N.b)}</td><td${d.b <= d.a ? ' style="font-weight:650"' : ""}>${fmt(d.b)}</td></tr></table>
+          <div class="k" style="margin-top:4px">${gain}</div>`,
+        paint(c) { c.fillStyle = css("--hover"); c.fillRect(b.cx - b.slot / 2, F.m.t, b.slot, F.ph); },
+      };
+    },
+  });
+}
+
+function renderOverview() {
+  const N = names();
+  const head = `<thead><tr><th>Jeu</th><th>Points</th>
+    <th class="th-group" colspan="2">RMSE</th><th class="th-group" colspan="2">MAE</th><th class="th-group" colspan="2">Erreur max</th><th class="th-group" colspan="2">R²</th><th>${esc(N.a)} plus proche</th></tr>
+    <tr><th></th><th></th>${`<th><span class="sw s1"></span>${esc(N.a)}</th><th><span class="sw s2"></span>${esc(N.b)}</th>`.repeat(4)}<th></th></tr></thead>`;
+  const body = S.tables.map((t, i) => {
+    const rows = currentRows(t), y = rows.map(r => r.y), ma = metrics(y, rows.map(r => r.a)), mb = metrics(y, rows.map(r => r.b));
+    if (!ma) return `<tr data-i="${i}"><td>${esc(t.label)}</td><td class="n muted">0</td><td colspan="9" class="muted">—</td></tr>`;
+    const pair = (k, low) => { const a = ma[k], b = mb[k], ba = low ? a < b : a > b, bb = low ? b < a : b > a; return `<td class="n ${ba ? "best" : ""}">${fmt(a)}</td><td class="n ${bb ? "best" : ""}">${fmt(b)}</td>`; };
+    const wins = rows.filter(r => Math.abs(r.ea) < Math.abs(r.eb)).length;
+    return `<tr data-i="${i}" class="${i === S.cur ? "sel" : ""}"><td>${esc(t.label)}</td><td class="n">${rows.length.toLocaleString("fr-FR")}</td>
+      ${pair("rmse", true)}${pair("mae", true)}${pair("max", true)}${pair("r2", false)}<td class="n">${pct(100 * wins / rows.length, 0)}</td></tr>`;
+  }).join("");
+  $("overview").innerHTML = head + `<tbody>${body}</tbody>`;
+  for (const tr of $("overview").querySelectorAll("tbody tr")) tr.onclick = () => { S.cur = +tr.dataset.i; S.limit = 100; renderAll(); scrollTo({ top: 0, behavior: "smooth" }); };
+}
+
+function renderPoints(t, rows, N) {
+  const sorted = rows.slice();
+  const key = { ea: r => -Math.abs(r.ea), eb: r => -Math.abs(r.eb), diff: r => -Math.abs(Math.abs(r.ea) - Math.abs(r.eb)), id: r => r.k }[S.sort];
+  sorted.sort((x, y) => key(x) - key(y));
+  const show = sorted.slice(0, S.limit);
+  const other = t.header.filter(h => ![S.cols.y, S.cols.a, S.cols.b].includes(h));
+  const oi = other.map(h => t.header.indexOf(h));
+  $("points").innerHTML = `<thead><tr>${other.map(h => `<th>${esc(h)}</th>`).join("")}
+    <th>${esc(N.y)}</th><th><span class="sw s1"></span>${esc(N.a)}</th><th><span class="sw s2"></span>${esc(N.b)}</th>
+    <th>Erreur ${esc(N.a)}</th><th>Erreur ${esc(N.b)}</th><th>Plus proche</th></tr></thead><tbody>` +
+    show.map(r => {
+      const aa = Math.abs(r.ea), ab = Math.abs(r.eb);
+      return `<tr>${oi.map(i => `<td class="n">${esc(fmt(r.r[i], 6))}</td>`).join("")}
+      <td class="n">${fmt(r.y, 6)}</td><td class="n">${fmt(r.a, 6)}</td><td class="n">${fmt(r.b, 6)}</td>
+      <td class="n ${aa < ab ? "best" : ""}">${r.ea >= 0 ? "+" : ""}${fmt(r.ea, 3)}</td>
+      <td class="n ${ab < aa ? "best" : ""}">${r.eb >= 0 ? "+" : ""}${fmt(r.eb, 3)}</td>
+      <td>${aa < ab ? `<span class="sw s1"></span>${esc(N.a)}` : ab < aa ? `<span class="sw s2"></span>${esc(N.b)}` : '<span class="muted">égalité</span>'}</td></tr>`;
+    }).join("") + "</tbody>";
+  $("ptsCount").textContent = `· ${t.label}`;
+  $("ptsInfo").textContent = `${Math.min(S.limit, rows.length).toLocaleString("fr-FR")} sur ${rows.length.toLocaleString("fr-FR")} points affichés`;
+  $("more").hidden = S.limit >= rows.length;
+}
+
+/* ===================== Événements ===================== */
+$("btnPick").onclick = () => $("file").click();
+$("btnOpen").onclick = () => $("file").click();
+$("file").onchange = (e) => { const f = e.target.files[0]; if (f) load(f); e.target.value = ""; };
+$("sortBy").onchange = () => { S.sort = $("sortBy").value; S.limit = 100; renderCurrent(); };
+$("more").onclick = () => { S.limit += 200; renderCurrent(); };
+for (const ev of ["dragenter", "dragover"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("drop").classList.add("over"); });
+for (const ev of ["dragleave", "drop"]) document.addEventListener(ev, (e) => { e.preventDefault(); $("drop").classList.remove("over"); });
+document.addEventListener("drop", (e) => { const f = e.dataTransfer.files[0]; if (f) load(f); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { if (S.tables.length) renderCurrent(); });
+</script>
+</body>
+</html>
