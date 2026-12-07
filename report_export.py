@@ -207,6 +207,11 @@ def make_report(job):
                 story.append(Plot(traces,slice['name'],'Probabilité' if o.get('type')=='categorical' else o['target'],width=body_width))
             heading('Comparaison des noyaux et paramètres',1)
             table(['Noyau',o.get('score_name','RMSE')+' CV','Écart-type','Durée (s)','Alertes'],[[r['name'],r.get('score',r.get('rmse')),r['std'],r['seconds'],r['warnings']] for r in o['ranking']])
+            if o.get('baselines'):
+                story.append(paragraph('Comparaison avec KRR et SVR à noyaux ARD (une longueur par entrée, apprise comme pour le GP), sur les mêmes plis et le même test réservé. Le modèle livré reste le GP.'))
+                best=o['ranking'][0]
+                table(['Modèle','RMSE CV','Écart-type','RMSE test','MAE test'],[['GP · '+best['name'],best.get('score',best.get('rmse')),best['std'],o['metrics']['rmse'],o['metrics']['mae']]]
+                      +[[b['name'],b['score'],b['std'],b['rmse'],b['mae']] for b in o['baselines']])
             story.append(paragraph(o['optimized_kernel']))
             if o.get('bound_diagnostics'):
                 table(['Paramètre','Valeur','Minimum','Maximum','Position'],[[r['name'],r['value'],r['lower'],r['upper'],r['hit'] or 'Dans les bornes'] for r in o['bound_diagnostics']])

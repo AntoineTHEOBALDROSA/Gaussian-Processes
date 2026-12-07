@@ -47,6 +47,30 @@ class MixedStudiesTests(unittest.TestCase):
         self.assertEqual(len(classifier['confusion']),3)
         self.assertTrue(all(len(o['ranking'])==4 for o in r['outputs']))
 
+    def test_krr_and_svr_baselines_for_numeric_outputs_only(self):
+        for output in self.result['outputs']:
+            if output['type']=='categorical':
+                self.assertNotIn('baselines',output); continue
+            self.assertEqual({b['name'] for b in output['baselines']},{'KRR (RBF ARD)','KRR (Matérn 3/2 ARD)','SVR (RBF ARD)'})
+            for b in output['baselines']:
+                self.assertTrue(np.isfinite([b['score'],b['std'],b['rmse'],b['mae'],*b['params'].values()]).all())
+                self.assertEqual(len(b['lengths']),4)  # X, Z, Matiere = acier, Matiere = alu
+            self.assertEqual(output['kernel'],output['ranking'][0]['name'])  # le GP reste le modèle livré
+        opened,_,_=open_model(io.BytesIO(self.archive))
+        self.assertEqual(opened['result']['outputs'][0]['baselines'],self.result['outputs'][0]['baselines'])
+        self.assertTrue(make_report(self.job).startswith(b'%PDF'))
+
+    def test_krr_leave_group_out_gradient_matches_finite_differences(self):
+        from scipy.optimize import approx_fprime
+        from baselines import loo_objective, groups_of
+        rng=np.random.default_rng(0);X=rng.normal(size=(30,3));X[25:]=X[:5]
+        y=np.sin(X[:,0])+.3*X[:,1];g=groups_of(X)
+        for kind in ('rbf','matern32'):
+            theta=np.r_[np.log([.8,1.5,3.]),np.log(.05)]
+            grad=loo_objective(theta,kind,X,y,g)[1]
+            numeric=approx_fprime(theta,lambda t:loo_objective(t,kind,X,y,g)[0],1e-6)
+            np.testing.assert_allclose(grad,numeric,rtol=1e-4,atol=1e-7)
+
     def test_no_fixed_limit_on_input_columns(self):
         f=pd.DataFrame({f'X{i}':np.arange(20)*(i+1) for i in range(55)})
         f['Y']=np.arange(20)**2

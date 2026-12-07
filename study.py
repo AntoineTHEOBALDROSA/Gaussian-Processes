@@ -15,6 +15,7 @@ import pandas as pd
 from sklearn.metrics import mean_absolute_error, mean_squared_error, accuracy_score, f1_score, log_loss, confusion_matrix
 from sklearn.model_selection import KFold, train_test_split
 from models import noyaux_candidats, search_options, bound_diagnostics
+from baselines import run_baselines
 from typed_models import InputEncoder, ModelBundle, category, infer_type, numeric_column
 from fitting import (run_tasks, call, cv_task, curve_task, fit_model, worker_count, cuda_helpers, log_likelihood,
                      theta_from_kernels, distinct_thetas, warm_kernel, search_limit, SEARCH_POINTS)
@@ -231,6 +232,19 @@ def run_study(frame, options, progress):
         for t, (model, alerts, _) in zip(targets, refit):
             train_models[t] = model; messages.extend(alerts)
 
+    # Modèles de comparaison (KRR, SVR) : mêmes plis, même test réservé.
+    baselines = {}
+    numeric = [t for t in targets if not cat[t]]
+    if numeric:
+        positions = [(np.searchsorted(train, fit), np.searchsorted(train, valid)) for fit, valid in partitions]
+        progress(79, 'Modèles de comparaison', 'KRR et SVR : apprentissage des hyperparamètres dans chaque pli')
+        try:
+            baselines = run_baselines(train_X, {t: ys[t][train] for t in numeric}, test_X, {t: ys[t][test] for t in numeric},
+                                      positions, in_search, encoder.names,
+                                      lambda detail: progress(79, 'Modèles de comparaison', 'KRR et SVR · ' + detail))
+        except Exception as exc:  # une référence ne doit jamais bloquer l'étude
+            messages.append(f'Modèles de comparaison KRR/SVR indisponibles : {exc}')
+
     # 3. Courbe d'apprentissage (lot parallèle), puis 4. réentraînement sur 100 %.
     #    Le modèle final, le plus gros ajustement, passe à part : seul, il dispose
     #    de tous les cœurs (BLAS multi-fils) au lieu d'un seul fil en fin de lot.
@@ -296,6 +310,8 @@ def run_study(frame, options, progress):
         points.append(dict(n=len(train), mean=float(final_value), std=0., values=[float(final_value)]))
         output['learning_curve'] = dict(metric='error_rate' if categorical else 'rmse',
                                         label='Taux d’erreur' if categorical else 'RMSE', points=points, updates=[])
+        if t in baselines:
+            output['baselines'] = baselines[t]
         output.update(output_details(final_models[t], all_encoder, categorical))
         output['slices'] = slice_plots(final_models[t], all_encoder, ranges, baseline, raw, y, categorical)
         outputs.append(output)

@@ -289,7 +289,7 @@ function renderChart() {
   const r=currentResult();if(!r)return;
   const tab=state.tab;let traces=[],plotLayout;
   show('chart-heading',true);show('distribution-ranges',false);show('kernel-diagnostics',tab==='kernels' && Boolean(r.bound_diagnostics));show('kernel-warnings',tab==='kernels' && kernelWarningsVisible());show('data-axes',tab==='data');
-  show('slice-variable',tab==='slices');show('learning-controls',tab==='learning');show('learning-panel',tab==='learning');show('kernel-table',tab==='kernels');show('chart',tab!=='kernels' && tab!=='matrix' && tab!=='coverage' && tab!=='learning');show('result-matrix',tab==='matrix');
+  show('slice-variable',tab==='slices');show('learning-controls',tab==='learning');show('learning-panel',tab==='learning');show('kernel-table',tab==='kernels');show('baseline-section',tab==='kernels'&&Boolean(r.baselines?.length));show('chart',tab!=='kernels' && tab!=='matrix' && tab!=='coverage' && tab!=='learning');show('result-matrix',tab==='matrix');
   if(tab==='matrix'){
     $('chart-title').textContent='Matrice des entrées du modèle';
     $('chart-description').textContent='';
@@ -335,7 +335,11 @@ function renderChart() {
     }plotLayout=layout(r.target,'Nombre d’observations');
   } else {
     $('chart-title').textContent=`Comparaison des ${r.ranking.length} noyaux`;$('chart-description').textContent='Classement par score moyen de la validation croisée. Un score plus faible est préférable.';
-    fillTable($('kernel-table'),['Noyau',(r.score_name||'RMSE')+' CV','Écart-type','Durée (s)','Alertes'],r.ranking.map(k=>[k.name,k.score??k.rmse,k.std,k.seconds,k.warnings]));document.querySelectorAll('#kernel-table tbody tr').forEach((row,i)=>{if(r.ranking[i].name===r.kernel){row.classList.add('selected-kernel-row');const badge=document.createElement('span');badge.className='selected-kernel-badge';badge.textContent='Retenu';row.cells[0].append(badge);}});return;
+    fillTable($('kernel-table'),['Noyau',(r.score_name||'RMSE')+' CV','Écart-type','Durée (s)','Alertes'],r.ranking.map(k=>[k.name,k.score??k.rmse,k.std,k.seconds,k.warnings]));document.querySelectorAll('#kernel-table tbody tr').forEach((row,i)=>{if(r.ranking[i].name===r.kernel){row.classList.add('selected-kernel-row');const badge=document.createElement('span');badge.className='selected-kernel-badge';badge.textContent='Retenu';row.cells[0].append(badge);}});
+    if(r.baselines?.length){const best=r.ranking[0],params=b=>{const ls=Object.entries(b.lengths||{}),shown=ls.slice(0,4).map(([k,v])=>'ℓ '+k+' = '+number(v,3));if(ls.length>4)shown.push('…');return [...Object.entries(b.params).map(([k,v])=>(k==='alpha'?'α':k==='epsilon'?'ε':k)+' = '+number(v,3)),...shown].join(' · ');};
+      fillTable($('baseline-table'),['Modèle','RMSE CV','Écart-type','RMSE test','MAE test','Hyperparamètres','Durée (s)'],[['GP · '+best.name,best.score??best.rmse,best.std,r.metrics.rmse,r.metrics.mae,'voir ci-dessous',best.seconds],...r.baselines.map(b=>[b.name,b.score,b.std,b.rmse,b.mae,params(b),b.seconds])]);
+      $('baseline-table').querySelector('tbody tr')?.classList.add('selected-kernel-row');}
+    return;
   }
   state.chartReady = Plotly.react('chart',traces,plotLayout,{responsive:true,displaylogo:false,scrollZoom:false,modeBarButtonsToRemove:['lasso2d','select2d','sendDataToCloud','sendChartToCloud'],toImageButtonOptions:{format:'png',filename:'atelier-gp-'+tab,scale:2}}).catch(e=>error('Le graphique n’a pas pu être affiché : '+e.message));
 }
