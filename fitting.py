@@ -6,8 +6,13 @@ joblib (processus séparés ; cœurs / processus fils BLAS chacun pour éviter l
 sur-souscription). En CUDA, le GPU traite les tâches une à une dans le
 processus principal, épaulé par des processus CPU sur la même file
 (GP_GPU_ONLY=1 pour tout faire sur la carte).
+
+Fin de lot : quand il reste moins de tâches que de processus, les cœurs
+libérés sont redonnés aux tâches encore en cours (plus de fils BLAS), sinon
+un ajustement lent tournerait seul sur un cœur pendant que les autres attendent.
 """
 import os
+import tempfile
 import threading
 import warnings
 from collections import deque
@@ -106,10 +111,72 @@ def cuda_helpers(tasks, points=None):
 _force_cpu = False
 
 
-def _indexed(function, index, args, threads=1, force_cpu=False):
+def tail_threads(threads, remaining):
+    """Fils BLAS d'une tâche de fin de lot (remaining tâches encore en cours).
+
+    Un cœur reste au processus principal et le total est plafonné
+    (GP_BLAS_THREADS, par défaut la moitié des cœurs) : au-delà, OpenBLAS
+    sur-souscrit ou attend les cœurs lents des processeurs hybrides (P/E),
+    et l'ajustement devient plus lent qu'avec un seul fil.
+    """
+    cores = cpu_cores()
+    cap = _setting('GP_BLAS_THREADS', max(1, cores // 2))
+    return max(threads, min(cap, (cores - 1) // max(1, remaining)))
+
+
+class _ThreadControl:
+    """Fichier partagé : nombre de fils BLAS par tâche, relu par les processus de travail."""
+
+    def __init__(self):
+        fd, self.path = tempfile.mkstemp(prefix='gp-threads-')
+        os.close(fd)
+        self.value = None
+
+    def set(self, threads):
+        if threads != self.value:
+            temporary = self.path + '.tmp'
+            with open(temporary, 'w') as handle:
+                handle.write(str(threads))
+            os.replace(temporary, self.path)  # écriture atomique
+            self.value = threads
+
+    def close(self):
+        for path in (self.path, self.path + '.tmp'):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+def _watch_threads(path, stop):
+    """Augmente les fils BLAS de la tâche en cours quand le processus principal le demande."""
+    global _threads
+    while not stop.wait(.5):
+        try:
+            with open(path) as handle:
+                wanted = int(handle.read())
+        except (OSError, ValueError):
+            continue
+        if wanted > _threads:
+            _threads = wanted
+            threadpool_limits(limits=wanted)  # vaut pour les appels BLAS suivants
+
+
+def _indexed(function, index, args, threads=1, force_cpu=False, control=None):
     global _threads, _force_cpu
     _threads, _force_cpu = threads, force_cpu  # dans le processus de travail
-    return index, function(*args)
+    if control is None:
+        return index, function(*args)
+    stop = threading.Event()
+    watcher = threading.Thread(target=_watch_threads, args=(control, stop), name='gp-threads', daemon=True)
+    # Le contexte externe rétablit le réglage du processus à la fin de la tâche.
+    with threadpool_limits(limits=threads):
+        watcher.start()
+        try:
+            return index, function(*args)
+        finally:
+            stop.set()
+            watcher.join()
 
 
 def _run_hybrid(function, tasks, on_done, helpers):
@@ -156,6 +223,7 @@ def _run_hybrid(function, tasks, on_done, helpers):
     threads = max(1, (cpu_cores() - 1) // helpers)
     executor = get_reusable_executor(max_workers=helpers)
     pending, started = {}, [0]
+    control = _ThreadControl()
 
     def allowed(remaining):
         if gpu_times and cpu_times:
@@ -168,7 +236,7 @@ def _run_hybrid(function, tasks, on_done, helpers):
                 while len(pending) < helpers and queue and not errors and allowed(len(queue)):
                     index = queue.pop()
                     started[0] += 1
-                    pending[executor.submit(_indexed, function, index, tasks[index], threads, True)] = perf_counter()
+                    pending[executor.submit(_indexed, function, index, tasks[index], threads, True, control.path)] = perf_counter()
             if errors:
                 raise errors[0]
             if not pending:
@@ -182,10 +250,16 @@ def _run_hybrid(function, tasks, on_done, helpers):
                 index, value = future.result()
                 results[index] = value
                 report()
+            with lock:
+                drained = not queue
+            if drained and pending:  # fin de lot : les cœurs libres vont aux tâches restantes
+                control.set(tail_threads(threads, len(pending)))
     except BaseException:
         with lock:
             queue.clear()
         raise
+    finally:
+        control.close()
     gpu.join()
     if errors:
         raise errors[0]
@@ -224,12 +298,19 @@ def run_tasks(function, tasks, device='cpu', on_done=None, points=None):
         return results
     # Moins de tâches que de cœurs : chaque processus reçoit plusieurs fils BLAS.
     threads = max(1, cpu_cores() // jobs)
-    stream = Parallel(n_jobs=jobs, return_as='generator_unordered')(
-        delayed(_indexed)(function, i, args, threads) for i, args in enumerate(tasks))
-    for count, (index, value) in enumerate(stream, 1):
-        results[index] = value
-        if on_done:
-            on_done(count)
+    control = _ThreadControl()
+    try:
+        stream = Parallel(n_jobs=jobs, return_as='generator_unordered')(
+            delayed(_indexed)(function, i, args, threads, False, control.path) for i, args in enumerate(tasks))
+        for count, (index, value) in enumerate(stream, 1):
+            results[index] = value
+            remaining = len(tasks) - count
+            if 0 < remaining < jobs:  # toutes les tâches restantes tournent : on leur rend les cœurs libres
+                control.set(tail_threads(threads, remaining))
+            if on_done:
+                on_done(count)
+    finally:
+        control.close()
     return results
 
 
