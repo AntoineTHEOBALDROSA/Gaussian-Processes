@@ -1,3 +1,4 @@
+import os, tempfile; os.environ.setdefault('GP_LIBRARY', tempfile.mkdtemp(prefix='gp-library-test-'))  # jamais la vraie bibliothèque
 import base64
 import io
 import json
@@ -9,9 +10,13 @@ import numpy as np
 import pandas as pd
 from flask import Flask
 from PIL import Image
-from api import register_api
+from api import register_api, describe
+from analysis import run_analysis
 from models import GPRWrapper, noyaux_candidats
 from model_io import open_model, save_model
+from onnx_io import open_onnx
+import onnx
+import onnx_io
 
 
 def new_client():
@@ -36,7 +41,7 @@ class ExportTests(unittest.TestCase):
         cls.frame = pd.DataFrame({'ID':range(24), 'X':x, 'X2':x**2+.1*x, 'F':np.sin(x)+x*x})
         cls.client = new_client()
         uploaded = cls.client.post('/api/upload', data={'file':(io.BytesIO(cls.frame.to_csv(index=False).encode()), 'essai.csv')}).get_json()
-        cls.options = dict(dataset_id=uploaded['id'], features=['X','X2'], target='F', quality='quick', device='cpu')
+        cls.options = dict(dataset_id=uploaded['id'], features=['X','X2'], target='F', targets=['F'], quality='quick', device='cpu')
         response = cls.client.post('/api/analyze', json=cls.options)
         cls.job_id = response.get_json()['id']
         deadline = time.monotonic() + 30
@@ -46,7 +51,16 @@ class ExportTests(unittest.TestCase):
                 break
             time.sleep(.05)
         assert cls.job['status'] == 'done', cls.job
-        cls.archive = cls.client.get('/api/jobs/'+cls.job_id+'/model.gpmodel').data
+        files = cls.client.get('/api/jobs/'+cls.job_id+'/models').get_json()['files']
+        assert [f['target'] for f in files] == ['F'], files
+        cls.archive = cls.client.get(files[0]['url']).data  # .onnx.zst
+        # Ancienne archive .gpmodel équivalente : toujours lisible.
+        manifest, csv, bundle = open_onnx(cls.archive)
+        cls.legacy = save_model(dict(model=bundle, csv=csv, dataset=manifest['dataset'], options=manifest['options'], result=manifest['result']))
+        # Ancien modèle à une sortie (format v1, API seule), utilisé par les tests Excel et de plans.
+        options = dict(cls.options); del options['targets']
+        result, csv, model = run_analysis(cls.frame, options, lambda *a: None)
+        cls.single = save_model(dict(model=model, csv=csv, result=result, options=options, dataset=describe(cls.frame, 'essai.csv', 'fixture')))
 
     def test_reopen_after_restart_without_training_and_resave(self):
         # A fresh server has neither the old jobs nor the old dataset.
@@ -54,11 +68,13 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(restarted.get('/api/jobs/'+self.job_id).status_code, 404)
         with patch('models.GPRWrapper.fit', side_effect=AssertionError('No fit on reopening')), \
              patch('sklearn.gaussian_process.GaussianProcessRegressor.fit', side_effect=AssertionError('No fit')):
-            response = restarted.post('/api/models/open', data={'file':(io.BytesIO(self.archive),'essai.gpmodel')})
+            response = restarted.post('/api/models/open', data={'file':(io.BytesIO(self.archive),'essai-F.onnx.zst')})
             self.assertEqual(response.status_code, 200, response.get_json())
             restored = response.get_json()
             self.assertEqual(restored['result'], self.job['result'])
-            self.assertEqual(restored['dataset']['records'], self.job['dataset']['records'])
+            # Seules les colonnes du modèle (entrées et sortie) voyagent dans le fichier ONNX.
+            np.testing.assert_allclose(np.array(restored['dataset']['records'], dtype=float),
+                                       np.array([row[1:] for row in self.job['dataset']['records']], dtype=float), atol=1e-9)  # données arrondies à 1e-10
             self.assertEqual(restored['options']['features'], ['X','X2'])
             self.assertEqual(restored['options']['target'], 'F')
             self.assertTrue(restored['restored'])
@@ -71,13 +87,13 @@ class ExportTests(unittest.TestCase):
                 self.assertEqual(before['outside'], after['outside'])
             csv = restarted.get('/api/jobs/'+restored['id']+'/predictions.csv')
             self.assertEqual(csv.data, self.client.get('/api/jobs/'+self.job_id+'/predictions.csv').data)
-            saved_again = restarted.get('/api/jobs/'+restored['id']+'/model.gpmodel')
+            saved_again = restarted.get('/api/jobs/'+restored['id']+'/models/0')
             self.assertEqual(saved_again.status_code, 200)
-            third = new_client().post('/api/models/open', data={'file':(io.BytesIO(saved_again.data),'copie.gpmodel')})
+            third = new_client().post('/api/models/open', data={'file':(io.BytesIO(saved_again.data),'copie.onnx.zst')})
             self.assertEqual(third.status_code, 200, third.get_json())
 
     def test_all_four_kernels_preserve_mean_and_uncertainty(self):
-        manifest, csv, _ = open_model(io.BytesIO(self.archive))
+        manifest, csv, _ = open_model(io.BytesIO(self.single))
         train = manifest['result']['data']['train']
         X = self.frame[['X','X2']].to_numpy()[train]
         y = self.frame['F'].to_numpy()[train]
@@ -92,18 +108,39 @@ class ExportTests(unittest.TestCase):
                 np.testing.assert_allclose(after[0], before[0], atol=1e-10, rtol=1e-10)
                 np.testing.assert_allclose(after[1], before[1], atol=1e-10, rtol=1e-9)
 
+    def test_legacy_gpmodel_still_opens(self):
+        response = new_client().post('/api/models/open', data={'file':(io.BytesIO(self.legacy),'ancien.gpmodel')})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        self.assertEqual(response.get_json()['result']['metrics'], self.job['result']['metrics'])
+
     def test_corrupted_unsupported_and_object_archives_are_rejected(self):
-        with zipfile.ZipFile(io.BytesIO(self.archive)) as archive:
+        with zipfile.ZipFile(io.BytesIO(self.legacy)) as archive:
             manifest = json.loads(archive.read('manifest.json'))
         manifest['version'] = 999
-        unsupported = mutate_archive(self.archive, 'manifest.json', json.dumps(manifest))
+        unsupported = mutate_archive(self.legacy, 'manifest.json', json.dumps(manifest))
         objects = io.BytesIO(); np.save(objects, np.array([{'unsafe':'object'}], dtype=object))
-        bad_array = mutate_archive(self.archive, 'coefficients.npy', objects.getvalue())
-        for raw in (b'not a model', unsupported, bad_array, self.archive[:100]):
+        bad_array = mutate_archive(self.legacy, 'models/0/coefficients.npy', objects.getvalue())
+        for raw in (b'not a model', unsupported, bad_array, self.legacy[:100]):
             response = new_client().post('/api/models/open', data={'file':(io.BytesIO(raw),'broken.gpmodel')})
             self.assertEqual(response.status_code, 400, response.get_json())
+        # ONNX : version inconnue, tableau remplacé, fichier tronqué ou étranger.
+        model = onnx.load_model_from_string(onnx_io.decompress(self.archive))
+        def variant(change):
+            copy = onnx.ModelProto(); copy.CopyFrom(model); change(copy)
+            return onnx_io.compress(copy.SerializeToString())
+        def version(m):
+            next(p for p in m.metadata_props if p.key == 'gp.version').value = '999'
+        def coefficients(m):
+            tensor = next(t for t in m.graph.initializer if t.name == onnx_io.PREFIX + 'coefficients')
+            tensor.CopyFrom(onnx.numpy_helper.from_array(np.array([np.nan, 1.]), tensor.name))
+        def foreign(m):
+            del m.metadata_props[:]
+        for raw in (variant(version), variant(coefficients), variant(foreign), self.archive[:200], onnx_io.compress(b'xx')):
+            response = new_client().post('/api/models/open', data={'file':(io.BytesIO(raw),'broken.onnx.zst')})
+            self.assertEqual(response.status_code, 400, response.get_json())
         self.assertEqual(new_client().post('/api/models/open').status_code, 400)
-        self.assertEqual(self.client.get('/api/jobs/missing/model.gpmodel').status_code, 404)
+        self.assertEqual(self.client.get('/api/jobs/missing/models').status_code, 404)
+        self.assertEqual(self.client.get('/api/jobs/'+self.job_id+'/models/5').status_code, 404)
         self.assertEqual(new_client().post('/api/models/open', data={'file':(io.BytesIO(self.archive),'model.pkl')}).status_code, 400)
 
     def test_pdf_contains_multiple_landscape_pages_and_rejects_bad_images(self):

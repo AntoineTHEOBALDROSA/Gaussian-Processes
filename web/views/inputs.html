@@ -1,0 +1,46 @@
+{% from 'macros.html' import options %}
+<aside id="input-panel" class="panel input-panel">
+  <div class="section-heading"><span class="section-number">01</span><h2>Vos données</h2></div>
+  {% if step == 1 %}
+  <form id="upload-form" enctype="multipart/form-data" onsubmit="return false">
+    <label class="dropzone{% if busy %} disabled{% endif %}" id="dropzone" for="file-input"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/></svg><strong>Glissez votre fichier ici</strong><span>ou <u>parcourir les fichiers</u></span><small>CSV ou Excel (.xlsx) · 20 Mo max.</small><input id="file-input" name="file" type="file" accept=".csv,.xlsx" aria-label="Choisir un fichier CSV ou Excel"{% if busy %} disabled{% endif %} data-on:change="@post('/ui/upload', {contentType: 'form'})"></label>
+  </form>
+  {% endif %}
+  {% if dataset %}
+  <div id="file-summary" class="file-summary"><div class="file-icon">{{ file_kind }}</div><div><strong id="file-name">{{ file_name }}</strong><small id="file-meta">{{ file_meta }}</small></div>{% if not trained %}<button id="clear-file" class="icon-button" type="button" aria-label="Retirer le fichier"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/clear')">×</button>{% endif %}</div>
+  {% endif %}
+  {% if dataset and step == 2 %}{% set c = config %}
+  <form id="config" onsubmit="return false" data-on:change="evt.target.matches('[data-local]') || @post('/ui/config', {contentType: 'form'})" data-signals:_search="''">
+    <div class="divider"></div><div class="section-heading"><span class="section-number">02</span><h2>Votre modèle</h2></div>
+    <p class="note">Choisissez les entrées et sorties du modèle, ainsi que leurs types.</p>
+    <label class="field-label" for="variable-search">Variables du fichier</label><input id="variable-search" type="search" placeholder="Rechercher une colonne…" data-local data-bind:_search>
+    <div class="variable-actions"><button id="all-inputs" type="button" class="text-button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/config/inputs/all')">Toutes les autres en entrée</button><button id="clear-inputs" type="button" class="text-button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/config/inputs/none')">Retirer les entrées</button></div>
+    <div id="selection-count" class="selection-count" role="status">{{ c.count }}</div>
+    <div id="variables" class="variable-list" role="group" aria-label="Rôle et type de chaque colonne">
+      {% for v in c.variables %}
+      <div id="variable-{{ v.index }}" class="variable-row" data-name="{{ v.name | lower }}" data-role="{{ v.role }}" data-preserve-attr="style" data-show="el.dataset.name.includes($_search.trim().toLowerCase())"><strong title="{{ v.name }}">{{ v.name }}</strong>
+        <select name="role-{{ v.index }}" aria-label="Rôle de {{ v.name }}"{% if busy %} disabled{% endif %}>{{ options([('ignore', 'Ignorer'), ('input', 'Entrée'), ('output', 'Sortie')], v.role) }}</select>
+        <select name="type-{{ v.index }}" aria-label="Type de {{ v.name }}"{% if v.role == 'ignore' %} hidden{% endif %}{% if busy %} disabled{% endif %}>{{ options([('numeric', 'Numérique'), ('categorical', 'Catégorie')], v.type) }}</select></div>
+      {% endfor %}
+    </div>
+    <p id="data-note" class="note">{{ c.data_note }}</p>
+    <details class="settings" data-preserve-attr="open"><summary>Réglages de l’analyse <span>+</span></summary><div class="settings-body">
+      <label class="field-label" for="quality">Recherche des noyaux</label><select id="quality" name="quality"{% if busy %} disabled{% endif %}>{{ options([('standard', 'Complète'), ('quick', 'Rapide')], s.quality) }}</select><p class="note" id="quality-note">{{ c.quality_note }}</p>
+      <fieldset id="templates" class="features-field template-field"><legend>Modèles candidats</legend><input type="hidden" name="templates" value="1">
+        {% for group in c.template_groups %}<p class="template-group">{{ group.title }}</p><div class="features" data-template-group="{{ group.key }}">
+          {% for t in group['items'] %}<label><input type="checkbox" name="template" value="{{ t.name }}"{% if t.checked %} checked{% endif %}{% if busy %} disabled{% endif %}>{{ t.name }}</label>{% endfor %}</div>
+        {% endfor %}
+        <div class="template-actions">{% for preset, label in [('default', 'Par défaut'), ('all', 'Tous'), ('gp', 'GP seulement')] %}<button type="button" class="text-button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/templates/{{ preset }}')">{{ label }}</button>{% endfor %}</div>
+        <p class="note{% if c.templates_problem %} template-problem{% endif %}" id="templates-note">{{ c.templates_note }}</p></fieldset>
+      {% if c.bounds_text %}<div id="bounds-status" class="bounds-status"><p class="note" id="bounds-status-text">{{ c.bounds_text }}</p><button id="reset-bounds" class="text-button" type="button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/bounds/reset')">Rétablir les bornes par défaut</button></div>{% endif %}
+      <label class="field-label" for="search-points">Sous-échantillon de recherche</label><div class="control-grid"><label>Points pour choisir le noyau<input id="search-points" name="search_points" type="number" value="{{ c.search_points }}" min="{{ c.search_min }}" max="{{ c.search_max }}" step="100" inputmode="numeric"{% if busy %} disabled{% endif %}></label></div>
+      <p class="note" id="search-points-note">Au-delà de ce nombre de points d’apprentissage, le noyau et ses hyperparamètres sont choisis sur un sous-échantillon de cette taille ; les modèles évalué et livré utilisent ensuite tous les points. Le coût croît comme n³ : 1 000 points est environ 8 fois plus rapide que 2 000.</p>
+      <label class="field-label" for="device">Calcul sur</label><select id="device" name="device"{% if busy %} disabled{% endif %}><option value="cpu"{% if s.device == 'cpu' %} selected{% endif %}>Processeur (CPU)</option><option value="cuda"{% if c.cuda_disabled %} disabled{% endif %}{% if s.device == 'cuda' %} selected{% endif %}>{{ c.cuda_label }}</option></select>
+      <p id="device-note" class="note">{{ c.device_note }}</p><button id="refresh-gpu" class="text-button" type="button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/gpu/refresh')">Actualiser le diagnostic GPU</button>
+      <details class="hardware-details" data-preserve-attr="open"><summary>Diagnostic de la machine serveur</summary><pre id="gpu-details">{{ c.gpu_details }}</pre><p class="note">En SSH, le serveur Python doit tourner sur la machine disposant du GPU, avec un PyTorch compatible CUDA dans ce même environnement.</p><a href="https://pytorch.org/get-started/locally/" target="_blank" rel="noopener" class="text-link">Installer PyTorch depuis sa documentation officielle ↗</a></details>
+    </div></details>
+  </form>
+  <button id="run" class="primary-button" type="button"{% if not c.can_run %} disabled{% endif %} data-on:click="@post('/ui/analyze')"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 3 8 5-8 5Z" fill="currentColor"/></svg>Lancer l’analyse</button>
+  {% endif %}
+  <p class="privacy"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5 7V4a3 3 0 0 1 6 0v3"/></svg>Vos données restent sur votre machine.</p>
+</aside>

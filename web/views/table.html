@@ -1,0 +1,3 @@
+<tbody id="preview-body">{% if table.before %}<tr aria-hidden="true"><td class="table-spacer" colspan="{{ table.columns }}" style="height:{{ table.before }}px"></td></tr>{% endif %}
+{% for row in table.rows %}<tr aria-rowindex="{{ row.index }}">{% for text, title in row.cells %}<td title="{{ title }}">{{ text }}</td>{% endfor %}</tr>
+{% endfor %}{% if table.after %}<tr aria-hidden="true"><td class="table-spacer" colspan="{{ table.columns }}" style="height:{{ table.after }}px"></td></tr>{% endif %}</tbody>

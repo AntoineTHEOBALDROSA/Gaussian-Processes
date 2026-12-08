@@ -1,3 +1,4 @@
+import os, tempfile; os.environ.setdefault('GP_LIBRARY', tempfile.mkdtemp(prefix='gp-library-test-'))  # jamais la vraie bibliothèque
 import io
 import json
 import time
@@ -45,7 +46,10 @@ class MixedStudiesTests(unittest.TestCase):
         self.assertTrue(np.isfinite(p).all());self.assertTrue(((p>=0)&(p<=1)).all())
         self.assertGreater(classifier['metrics']['accuracy'],50)
         self.assertEqual(len(classifier['confusion']),3)
-        self.assertTrue(all(len(o['ranking'])==4 for o in r['outputs']))
+        # 4 noyaux GP partout ; KRR et SVR (3 candidats) seulement pour les sorties numériques.
+        for o in r['outputs']:
+            self.assertEqual(sum(k['family']=='GP' for k in o['ranking']), 4)
+            self.assertEqual(len(o['ranking']), 4 if o['type']=='categorical' else 7)
 
     def test_krr_and_svr_baselines_for_numeric_outputs_only(self):
         for output in self.result['outputs']:

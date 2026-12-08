@@ -1,4 +1,6 @@
-"""Archives .gpmodel : JSON et tableaux numériques, sans pickle ni code exécuté.
+"""Anciennes archives .gpmodel (lecture) : JSON et tableaux numériques, sans pickle.
+
+Les nouveaux modèles sont enregistrés en ONNX compressé (onnx_io.py).
 
 Le posterior est conservé tel quel ; la réouverture ne lance aucun fit.
 La prédiction portable sur CPU utilise le même noyau et la même Cholesky.

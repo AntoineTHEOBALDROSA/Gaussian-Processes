@@ -26,6 +26,8 @@ def noise_diagonal(kernel, X):
 
 def latent_predictions(model, X):
     mean, std = model.predict(X, return_std=True)
+    if std is None:  # KRR/SVR : aucune incertitude, n'oriente pas le choix des points
+        return mean, None, None
     if hasattr(model, 'arrays'):
         scaled = (X-model.arrays['input_mean'])/model.arrays['input_scale']
         kernel = model.kernel
@@ -166,9 +168,14 @@ def suggestions(model, result, options):
                 predictions[name] = dict(type='categorical', probabilities=probs, classes=classes,
                                           labels=np.array(classes)[probs.argmax(1)])
             else:
-                predictions[name] = dict(type='numeric', mean=np.concatenate([b[1] for b in batches]),
-                    std=np.concatenate([b[2] for b in batches]), latent_std=np.concatenate([b[3] for b in batches]))
-                uncertainty = predictions[name]['latent_std']
+                mean = np.concatenate([b[1] for b in batches])
+                if batches[0][2] is None:  # modèle sans incertitude : contribution nulle (distance et diversité seules)
+                    predictions[name] = dict(type='numeric', mean=mean, std=None, latent_std=None)
+                    uncertainty = np.zeros(len(mean))
+                else:
+                    predictions[name] = dict(type='numeric', mean=mean,
+                        std=np.concatenate([b[2] for b in batches]), latent_std=np.concatenate([b[3] for b in batches]))
+                    uncertainty = predictions[name]['latent_std']
             if not np.isfinite(uncertainty).all():
                 raise ValueError('Le domaine produit des incertitudes non finies. Resserrez les bornes.')
             uncertainties[name] = uncertainty
@@ -193,7 +200,7 @@ def suggestions(model, result, options):
         for name in available:
             uncertainties[name] = uncertainties[name][mask]
             for key in ('mean','std','latent_std','labels','probabilities'):
-                if key in predictions[name]: predictions[name][key] = predictions[name][key][mask]
+                if predictions[name].get(key) is not None: predictions[name][key] = predictions[name][key][mask]
     normalized = np.mean([rankdata(uncertainties[n])/len(candidates) for n in ([target] if target else available)], axis=0)
     score = .5*(rankdata(distance)/len(candidates)+normalized)
     diversity = np.full(len(candidates), np.inf); selected=[]
@@ -207,7 +214,8 @@ def suggestions(model, result, options):
         row = dict(values=candidates[i].tolist(), distance=float(distance[i]), score=float(score[i]), uncertainty=float(normalized[i]), predictions={})
         for name,p in predictions.items():
             if p['type']=='numeric':
-                row['predictions'][name] = dict(type='numeric', mean=float(p['mean'][i]), std=float(p['std'][i]), latent_std=float(p['latent_std'][i]))
+                row['predictions'][name] = dict(type='numeric', mean=float(p['mean'][i]),
+                    **{k: None if p[k] is None else float(p[k][i]) for k in ('std', 'latent_std')})
             else:
                 row['predictions'][name] = dict(type='categorical', label=str(p['labels'][i]),
                     probabilities={c:float(p['probabilities'][i,j]) for j,c in enumerate(p['classes'])})

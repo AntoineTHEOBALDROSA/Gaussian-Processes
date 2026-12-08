@@ -1,3 +1,4 @@
+import os, tempfile; os.environ.setdefault('GP_LIBRARY', tempfile.mkdtemp(prefix='gp-library-test-'))  # jamais la vraie bibliothèque
 import io
 import json
 import unittest
@@ -37,8 +38,8 @@ class ResearchTests(unittest.TestCase):
         # Reuse a trained, persisted fixture; the tested operations must never fit.
         test_exports.ExportTests.setUpClass()
         cls.client=new_client()
-        response=cls.client.post('/api/models/open',data={'file':(io.BytesIO(test_exports.ExportTests.archive),'fixture.gpmodel')})
-        cls.job=response.get_json(); cls.manifest,cls.csv,cls.model=open_model(io.BytesIO(test_exports.ExportTests.archive))
+        response=cls.client.post('/api/models/open',data={'file':(io.BytesIO(test_exports.ExportTests.single),'fixture.gpmodel')})
+        cls.job=response.get_json(); cls.manifest,cls.csv,cls.model=open_model(io.BytesIO(test_exports.ExportTests.single))
         cls.raw=example_workbook()
         cls.excel=dict(sheet='Mesures',header_row=2,first_row=3,last_row=6,mapping={'X':3,'X2':2},output_column=6)
 

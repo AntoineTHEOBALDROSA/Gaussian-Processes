@@ -1,0 +1,2 @@
+{% from 'macros.html' import plot %}
+<section id="matrix-{{ matrix.scope }}-{{ matrix.key }}-{{ cell.i }}-{{ cell.j }}" class="matrix-cell" data-ignore-morph><h4>{{ cell.title }}</h4><p class="matrix-stats">{{ cell.note }}</p>{{ plot('matrix-plot-' ~ matrix.scope ~ '-' ~ matrix.key ~ '-' ~ cell.i ~ '-' ~ cell.j, cell.figure, 'matrix-plot', cell.title) }}</section>

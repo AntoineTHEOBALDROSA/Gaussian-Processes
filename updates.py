@@ -15,6 +15,7 @@ import pandas as pd
 from models import search_options
 from typed_models import InputEncoder, ModelBundle
 from study import typed_frame, kernel_template, final_restarts, describe_inputs, slice_plots, output_details
+from baselines import refit_point_model
 from fitting import run_tasks, fit_model, warm_kernel, regression_metrics, classification_metrics, MAX_POINTS, SEARCH_POINTS, search_limit
 
 
@@ -68,7 +69,10 @@ def add_results(job, dataset_frame, new_frame, filename, progress):
     limit = search_limit(options, SEARCH_POINTS)
     large = len(raw) > limit
     rng = np.random.RandomState(len(raw))
-    for t in targets:
+    # KRR/SVR livrées : mêmes hyperparamètres, ajustement direct sur toutes les données.
+    point = {t: bundle.outputs[t]['model'] for t in targets if getattr(bundle.outputs[t]['model'], 'uncertainty', True) is False}
+    gp_targets = [t for t in targets if t not in point]
+    for t in gp_targets:
         categorical = types[t] == 'categorical'
         template = kernel_template(X.shape[1], outputs[t]['kernel'], categorical, search, bounds)
         kernel, restarts = warm_kernel(template, bundle.outputs[t]['model'], final_restarts(result['quality']))
@@ -83,16 +87,19 @@ def add_results(job, dataset_frame, new_frame, filename, progress):
         tasks.append((categorical, kernel, X[ids], ys[t][ids], restarts, 'cpu' if categorical else device))
     fitted = run_tasks(fit_model, tasks, device, lambda n: progress(int(10+(40 if large else 80)*n/len(tasks)), 'Mise à jour des modèles',
                        f'{n}/{len(tasks)} sortie(s) réajustée(s) à partir des hyperparamètres actuels'
-                       + (f' · sous-échantillon de {limit} points' if large else '')), len(tasks[0][2]))
-    if large:  # puis posterior sur tous les points, hyperparamètres fixés
+                       + (f' · sous-échantillon de {limit} points' if large else '')), len(tasks[0][2])) if tasks else []
+    if large and tasks:  # puis posterior sur tous les points, hyperparamètres fixés
         tasks = [(task[0], warm_kernel(kernel_template(X.shape[1], outputs[t]['kernel'], task[0], search, bounds), model, 0)[0],
-                  X, ys[t], None, task[5]) for t, task, (model, _, _) in zip(targets, tasks, fitted)]
+                  X, ys[t], None, task[5]) for t, task, (model, _, _) in zip(gp_targets, tasks, fitted)]
         fitted = run_tasks(fit_model, tasks, device, lambda n: progress(int(50+40*n/len(tasks)), 'Mise à jour des modèles',
                            f'{n}/{len(tasks)} sortie(s) ajustée(s) sur les {len(raw)} points'), len(raw))
     models, messages = {}, list(result['warnings'])
-    for t, (model, alerts, _) in zip(targets, fitted):
+    for t, (model, alerts, _) in zip(gp_targets, fitted):
         models[t] = dict(type=types[t], model=model)
         messages.extend(alerts)
+    for t, model in point.items():
+        models[t] = dict(type=types[t], model=refit_point_model(model, X, ys[t], encoder.names))
+    models = {t: models[t] for t in targets}  # ordre des sorties conservé
     if cold:
         messages.append('Nouvelle modalité d’entrée : démarrage standard (sans départ à chaud) pour '+', '.join(cold)+'.')
 

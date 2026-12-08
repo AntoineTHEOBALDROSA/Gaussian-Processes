@@ -1,3 +1,4 @@
+import os, tempfile; os.environ.setdefault('GP_LIBRARY', tempfile.mkdtemp(prefix='gp-library-test-'))  # jamais la vraie bibliothèque
 import builtins
 import importlib.util
 import types

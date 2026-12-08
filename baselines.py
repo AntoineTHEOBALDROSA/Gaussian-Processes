@@ -1,7 +1,8 @@
-"""Modèles de comparaison pour les sorties numériques : KRR et SVR à noyaux ARD.
+"""KRR et SVR à noyaux ARD pour les sorties numériques.
 
-Ils servent de référence face au GP, sans le remplacer : le modèle livré
-(intervalles, tolérance, plan d'expériences, sauvegarde) reste le GP.
+Ce sont des modèles candidats comme les noyaux GP : s'ils obtiennent le
+meilleur score de validation croisée, ils sont livrés (PointModel), mais sans
+incertitude : pas d'intervalle, de couverture ni d'écart-type ONNX.
 
 Hyperparamètres appris comme pour le GP (une longueur par entrée encodée),
 mais avec un critère d'erreur de prédiction au lieu de la vraisemblance :
@@ -27,6 +28,7 @@ from scipy.spatial.distance import cdist
 from sklearn.metrics import mean_absolute_error, mean_squared_error
 from sklearn.model_selection import GroupKFold
 from sklearn.svm import SVR
+from sklearn.gaussian_process.kernels import RBF, Matern
 from threadpoolctl import threadpool_limits
 import fitting
 
@@ -213,16 +215,26 @@ def train_svr(X, y, lengths, start, warm=False):
     return np.clip(result.x, SVR_LOW, SVR_HIGH)
 
 
-def learn(X, y, starts=None):
-    """Hyperparamètres de chaque modèle de comparaison : {nom: (paramètres, secondes)}."""
+NAMES = (*KRR_KERNELS.values(), SVR_NAME)
+
+
+def learn(X, y, starts=None, names=NAMES):
+    """Hyperparamètres des modèles demandés : {nom: (paramètres, secondes)}.
+
+    La SVR reprend les longueurs de la KRR RBF, calculée au besoin même si elle n'est pas demandée.
+    """
     starts = starts or {}
     learned = {}
     for kind, name in KRR_KERNELS.items():
+        if name not in names and not (kind == 'rbf' and SVR_NAME in names):
+            continue
         start = perf_counter()
         theta, loo = train_krr(kind, X, y, [starts[name]] if name in starts else ())
         learned[name] = (theta, perf_counter() - start)
         if kind == 'rbf':
             rbf_theta, rbf_loo = theta, loo
+    if SVR_NAME not in names:
+        return {n: learned[n] for n in names}
     start = perf_counter()
     lengths = np.exp(rbf_theta[:X.shape[1]])
     # Équivalent KRR (sortie standardisée) : C ≈ 1/(2α), ε ≈ un dixième de l'erreur LOO.
@@ -230,7 +242,7 @@ def learn(X, y, starts=None):
     warm = SVR_NAME in starts
     params = train_svr(X, y, lengths, starts[SVR_NAME] if warm else guess, warm)
     learned[SVR_NAME] = (dict(lengths=lengths, params=params), perf_counter() - start)
-    return learned
+    return {n: learned[n] for n in names}
 
 
 def build(name, params):
@@ -249,16 +261,26 @@ def evaluate(learned, X, y, X_eval, y_eval):
     return out
 
 
-def fold_task(X_fit, y_fit, X_valid, y_valid):
+def fold_task(X_fit, y_fit, X_valid, y_valid, names=NAMES):
     with threadpool_limits(limits=fitting._threads):
-        learned = learn(X_fit, y_fit)
+        learned = learn(X_fit, y_fit, names=names)
         return learned, evaluate(learned, X_fit, y_fit, X_valid, y_valid)
 
 
-def final_task(X_search, y_search, X_train, y_train, X_test, y_test, starts):
+def final_task(X_search, y_search, X_train, y_train, X_test, y_test, starts, names=NAMES):
     with threadpool_limits(limits=fitting._threads):
-        learned = learn(X_search, y_search, starts)
+        learned = learn(X_search, y_search, starts, names)
         return learned, evaluate(learned, X_train, y_train, X_test, y_test)
+
+
+def curve_task(name, params, X, y, X_test, y_test):
+    """Point de la courbe d'apprentissage : hyperparamètres fixés, RMSE sur le test."""
+    try:
+        with threadpool_limits(limits=fitting._threads):
+            prediction = build(name, params).fit(X, y).predict(X_test)
+        return float(np.sqrt(mean_squared_error(y_test, prediction)))
+    except Exception:  # sous-échantillon dégénéré : point ignoré
+        return None
 
 
 def _start(name, fold_params):
@@ -276,14 +298,16 @@ def describe(name, params, features):
     return values, {f: float(v) for f, v in zip(features, lengths)}
 
 
-def run_baselines(X_train, ys_train, X_test, ys_test, folds, in_search, features, progress=None):
-    """Classement des modèles de comparaison pour chaque sortie numérique.
+def run_baselines(X_train, ys_train, X_test, ys_test, folds, in_search, features, progress=None, names=NAMES):
+    """Classement des KRR/SVR demandées pour chaque sortie numérique.
 
     folds : [(positions d'ajustement, positions de validation)] dans X_train ;
     in_search : positions de X_train utilisées pour apprendre les hyperparamètres.
+    Renvoie ({sortie: lignes du classement}, {sortie: {nom: hyperparamètres appris}}).
     """
     targets = list(ys_train)
-    tasks = [(X_train[fit], ys_train[t][fit], X_train[valid], ys_train[t][valid]) for t in targets for fit, valid in folds]
+    names = tuple(names)
+    tasks = [(X_train[fit], ys_train[t][fit], X_train[valid], ys_train[t][valid], names) for t in targets for fit, valid in folds]
     report = (lambda n, total, step: progress(f'{step} : {n}/{total}')) if progress else (lambda *a: None)
     points = max(len(fit) for fit, _ in folds)
     done = fitting.run_tasks(fold_task, tasks, 'cpu', lambda n: report(n, len(tasks), 'Plis'), points)
@@ -291,16 +315,113 @@ def run_baselines(X_train, ys_train, X_test, ys_test, folds, in_search, features
     finals = []
     for t in targets:
         starts = {name: _start(name, [learned[name][0] for learned, _ in per_target[t]]) for name in per_target[t][0][0]}
-        finals.append((X_train[in_search], ys_train[t][in_search], X_train, ys_train[t], X_test, ys_test[t], starts))
+        finals.append((X_train[in_search], ys_train[t][in_search], X_train, ys_train[t], X_test, ys_test[t], starts, names))
     final = fitting.run_tasks(final_task, finals, 'cpu', lambda n: report(n, len(finals), 'Ajustement final'), len(X_train))
-    results = {}
+    results, hyper = {}, {}
     for t, (learned, test) in zip(targets, final):
+        hyper[t] = {name: params for name, (params, _) in learned.items()}
         rows = []
         for name, (params, _) in learned.items():
             scores = np.array([scores[name]['rmse'] for _, scores in per_target[t]])
             values, lengths = describe(name, params, features)
-            rows.append(dict(name=name, score=float(scores.mean()), std=float(scores.std()), params=values, lengths=lengths,
+            rows.append(dict(name=name, family='SVR' if name == SVR_NAME else 'KRR', warnings=0,
+                             score=float(scores.mean()), std=float(scores.std()), params=values, lengths=lengths,
                              rmse=test[name]['rmse'], mae=test[name]['mae'],
                              seconds=float(sum(s[name]['seconds'] for _, s in per_target[t]) + test[name]['seconds'])))
         results[t] = sorted(rows, key=lambda row: row['score'])
-    return results
+    return results, hyper
+
+
+# ------------------------------------------------------ modèle livré sans incertitude
+class PointModel:
+    """KRR ou SVR livrée : f(x) = k(z, x_train) · coefficients + intercept, dans l'échelle de la sortie.
+
+    z = (x − input_mean) / input_scale ; le noyau (RBF ou Matérn 3/2, longueurs ARD)
+    s'applique à z. Même forme que le posterior d'un GP, sans incertitude.
+    """
+    uncertainty = False
+
+    def __init__(self, name, hyper, kernel, arrays, intercept, y_mean, y_std):
+        self.name, self.hyper, self.kernel, self.arrays = name, hyper, kernel, arrays
+        self.intercept, self.y_mean, self.y_std = float(intercept), float(y_mean), float(y_std)
+
+    @property
+    def family(self):
+        return 'SVR' if self.name == SVR_NAME else 'KRR'
+
+    def predict(self, X, return_std=False):
+        a = self.arrays
+        points = (np.atleast_2d(np.asarray(X, dtype=float)) - a['input_mean']) / a['input_scale']
+        mean = (self.kernel(points, a['x_train']) @ a['coefficients'] + self.intercept) * self.y_std + self.y_mean
+        return (mean, None) if return_std else mean
+
+
+def hyper_to_json(name, params):
+    if name == SVR_NAME:
+        return dict(lengths=np.asarray(params['lengths'], float).tolist(), params=np.asarray(params['params'], float).tolist())
+    return np.asarray(params, float).tolist()
+
+
+def hyper_from_json(name, value, dimensions):
+    """Hyperparamètres relus (fichier ONNX) : contrôlés avant usage."""
+    if name == SVR_NAME:
+        lengths, params = np.asarray(value['lengths'], float), np.asarray(value['params'], float)
+        if lengths.shape != (dimensions,) or params.shape != (2,) or not np.isfinite(np.r_[lengths, params]).all() or (lengths <= 0).any():
+            raise ValueError('Hyperparamètres SVR invalides.')
+        return dict(lengths=lengths, params=params)
+    theta = np.asarray(value, float)
+    if theta.shape != (dimensions + 1,) or not np.isfinite(theta).all():
+        raise ValueError('Hyperparamètres KRR invalides.')
+    return theta
+
+
+def point_kernel(name, lengths):
+    lengths = np.asarray(lengths, float)
+    return Matern(lengths, 'fixed', nu=1.5) if name == KRR_KERNELS['matern32'] else RBF(lengths, 'fixed')
+
+
+def point_model(name, params, X, y):
+    """Ajuste la KRR/SVR avec ses hyperparamètres et l'exprime sous forme PointModel."""
+    with threadpool_limits(limits=fitting._threads):
+        estimator = build(name, params).fit(X, y)
+    lengths = estimator.lengths
+    if name == SVR_NAME:
+        svr = estimator.model
+        x_train, coefficients, intercept = svr.support_vectors_ * lengths, svr.dual_coef_[0], svr.intercept_[0]
+        if not len(x_train):  # aucun vecteur support : prédiction constante
+            x_train, coefficients = np.zeros((1, X.shape[1])), np.zeros(1)
+    else:
+        x_train, coefficients, intercept = estimator.Z * lengths, estimator.coef, 0.
+    arrays = dict(input_mean=estimator.x_mean, input_scale=estimator.x_scale,
+                  x_train=np.ascontiguousarray(x_train, float), coefficients=np.ascontiguousarray(coefficients, float))
+    return PointModel(name, hyper_to_json(name, params), point_kernel(name, lengths), arrays, intercept,
+                      estimator.y_mean, estimator.y_std)
+
+
+def refit_point_model(model, X, y, features):
+    """Mêmes hyperparamètres sur de nouvelles données ; réappris si l'encodage a changé de dimension."""
+    try:
+        params = hyper_from_json(model.name, model.hyper, X.shape[1])
+    except (ValueError, KeyError, TypeError):
+        Xs, ys = _subsample(X, y, KRR_SEARCH_POINTS)
+        params = learn(Xs, ys, names=(model.name,))[model.name][0]
+    return point_model(model.name, params, X, y)
+
+
+def point_details(model, features):
+    """Texte et diagnostics de bornes des hyperparamètres d'une KRR/SVR livrée."""
+    params = hyper_from_json(model.name, model.hyper, len(features))
+    values, lengths = describe(model.name, params, features)
+    def record(label, parameter, value, lower, upper):
+        tolerance = .001 * (np.log(upper) - np.log(lower))
+        hit = 'lower' if np.log(value) - np.log(lower) <= tolerance else 'upper' if np.log(upper) - np.log(value) <= tolerance else None
+        return dict(name=label, parameter=parameter, group='', value=float(value), lower=float(lower), upper=float(upper), hit=hit,
+                    explanation='Hyperparamètre en butée : élargir la recherche ou comparer avec un autre modèle.' if hit else '')
+    records = [record('Longueur de ' + f, 'length_scale', v, *LENGTH) for f, v in lengths.items()]
+    if model.name == SVR_NAME:
+        records += [record('Pénalité C', 'C', values['C'], np.exp(SVR_LOW[0]), np.exp(SVR_HIGH[0])),
+                    record('Marge ε (sortie standardisée)', 'epsilon', values['epsilon'], np.exp(SVR_LOW[1]), np.exp(SVR_HIGH[1]))]
+    else:
+        records.append(record('Régularisation α', 'alpha', values['alpha'], *ALPHA))
+    text = model.name + ' · ' + ' · '.join(f'{k} = {v:.4g}' for k, v in values.items())
+    return dict(optimized_kernel=text, bound_diagnostics=records)

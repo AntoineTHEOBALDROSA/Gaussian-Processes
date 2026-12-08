@@ -1,0 +1,24 @@
+{# Graphique Plotly construit sur le serveur : redessiné quand son empreinte change. #}
+{% macro plot(id, figure, class='', label='') -%}
+<div id="{{ id }}" class="{{ class }}" data-figure="{{ figure[0] }}" data-init="plot(el, '{{ figure[1] }}')"{% if label %} role="img" aria-label="{{ label }}"{% endif %}><div class="plot-host" data-ignore data-ignore-morph></div></div>
+{%- endmacro %}
+
+{# Formule KaTeX : un nouvel élément pour chaque formule, laissé tel quel ensuite. #}
+{% macro tex(text, class='latex-equation', key='') -%}
+<div id="tex-{{ (key ~ class ~ text) | digest }}" class="{{ class }}" data-tex="{{ text }}"{% if class == 'latex-equation' %} data-display{% endif %} data-ignore-morph data-init="tex(el)"></div>
+{%- endmacro %}
+
+{% macro options(items, current) -%}
+{% for value, label in items %}<option value="{{ value }}"{% if value == current %} selected{% endif %}>{{ label }}</option>{% endfor %}
+{%- endmacro %}
+
+{% macro table(headers, rows, selected=none) -%}
+<table><thead><tr>{% for h in headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+<tbody>{% for row in rows %}<tr{% if row.selected %} class="selected-kernel-row"{% endif %}>{% for value in (row.cells if row.cells is defined else row) %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>
+{%- endmacro %}
+
+{% macro matrix_grid(m) -%}
+<div class="matrix-grid" style="grid-template-columns:repeat({{ [m.size, 1] | max }}, minmax(300px, 1fr))">
+{% for c in m.cells %}<section id="matrix-{{ m.scope }}-{{ m.key }}-{{ c.i }}-{{ c.j }}" class="matrix-cell" data-quiet data-on-intersect__once="@get('/ui/matrix/{{ m.scope }}/{{ m.key }}/{{ c.i }}/{{ c.j }}')"><h4>{{ c.title }}</h4><p class="matrix-stats">Chargement…</p><div class="matrix-plot"></div></section>
+{% endfor %}</div>
+{%- endmacro %}

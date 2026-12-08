@@ -1,0 +1,42 @@
+{% from 'macros.html' import plot, matrix_grid %}
+<div id="preview">
+  <div class="preview-heading"><h3>Vos données</h3><span id="preview-count">{{ dataset.rows }} lignes · {{ dataset.columns | length }} colonnes</span></div>
+  <div class="tabs" role="tablist" aria-label="Explorer les entrées">
+    {% for key, label in [('table', 'Tableau'), ('matrix', 'Matrice des entrées'), ('results', 'Résultats enregistrés')] %}
+    <button type="button" role="tab" id="input-{{ key }}-tab" aria-controls="input-{{ key }}-panel" aria-selected="{{ 'true' if s.input_tab == key else 'false' }}"{% if s.input_tab != key %} tabindex="-1"{% endif %} data-on:click="@post('/ui/input-tab/{{ key }}')">{{ label }}{% if key == 'results' %} <span id="stored-results-count">{% if stored.count %}({{ stored.count }}){% endif %}</span>{% endif %}</button>
+    {% endfor %}
+  </div>
+  {% if s.input_tab == 'results' %}
+  <div id="input-results-panel" role="tabpanel" aria-labelledby="input-results-tab"><div id="stored-results">
+    {% if not stored.count %}
+    <p class="note">Aucun modèle enregistré pour ce jeu de données. Lancez une analyse : ses résultats apparaîtront ici et resteront associés à ce fichier.</p>
+    {% else %}
+    <p class="note">Résultats de tous les modèles de la bibliothèque entraînés sur ce fichier, sortie par sortie, sur leur propre test réservé (20 % des configurations). La meilleure erreur de test est surlignée. « Ouvrir » recharge le modèle complet sans nouvel entraînement.</p>
+    {% for section in stored.sections %}
+    <section class="stored-target">
+      <h4 class="subheading">{{ section.target }} · {{ 'classification' if section.categorical else 'régression' }} · {{ section.count }} modèle{{ 's' if section.count > 1 }}</h4>
+      {% if section.chart %}{{ plot('stored-chart-' ~ loop.index, section.chart, 'stored-chart') }}{% endif %}
+      {% if section.comparable %}<div class="stored-compare"><span>Comparez deux de ces modèles point par point : prédit vs réel, erreurs, groupes et détail des lignes.</span><button type="button" data-target="{{ section.target }}"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/compare/open', {payload: {target: el.dataset.target}})">Comparer deux modèles</button></div>{% endif %}
+      <div class="table-scroll"><table><thead><tr>{% for h in section.headers %}<th>{{ h }}</th>{% endfor %}</tr></thead><tbody>
+        {% for row in section.table %}<tr class="{{ 'selected-kernel-row' if row.best }}{{ ' stored-active' if row.active }}"><td>{{ row.name }}</td><td>{{ row.kernel }}</td><td class="stored-features">{{ row.features }}</td>{% for v in row['values'] %}<td>{{ v }}</td>{% endfor %}<td>{{ row.points }}</td><td>{{ row.origin }}</td>
+          <td><button type="button" class="text-button"{% if busy or row.active %} disabled{% endif %} data-on:click="@post('/ui/library/models/{{ row.id }}/open')">{{ 'Affiché' if row.active else 'Ouvrir' }}</button></td></tr>{% endfor %}
+      </tbody></table></div>
+    </section>
+    {% endfor %}
+    {% endif %}
+  </div></div>
+  {% elif s.input_tab == 'matrix' %}
+  <div id="input-matrix-panel" role="tabpanel" aria-labelledby="input-matrix-tab">
+    {% if matrix.size %}<div id="input-matrix" class="matrix-scroll" tabindex="0" role="region" aria-label="Matrice des variables d’entrée">{{ matrix_grid(matrix) }}</div>
+    {% else %}<p class="note">Choisissez au moins une entrée pour afficher la matrice.</p>{% endif %}
+  </div>
+  {% else %}
+  <div id="input-table-panel" role="tabpanel" aria-labelledby="input-table-tab">
+    <p class="note">Faites défiler pour consulter toutes les lignes.</p>
+    <div id="data-scroll-{{ dataset.id }}" class="table-scroll data-scroll" tabindex="0" role="region" aria-label="Toutes les lignes du fichier" data-quiet data-on:scroll__throttle.120ms="@get('/ui/table?top=' + Math.round(el.scrollTop))">
+      <table id="preview-table" style="min-width:{{ headers | length * 130 }}px" aria-rowcount="{{ dataset.rows + 1 }}"><thead><tr>{% for h in headers %}<th scope="col">{{ h }}</th>{% endfor %}</tr></thead>
+      {% include 'table.html' %}</table>
+    </div>
+  </div>
+  {% endif %}
+</div>

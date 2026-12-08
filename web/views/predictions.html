@@ -1,0 +1,35 @@
+{% from 'macros.html' import options %}{% set p = prediction %}{% set e = excel.state %}
+<section id="predictions-view" aria-label="Prédictions du modèle"><section class="prediction-card" aria-labelledby="prediction-title">
+    <h3 id="prediction-title">Prédire un nouveau point</h3>
+    <p class="note">Saisissez vos entrées. Le modèle déjà entraîné calcule toutes les sorties : valeurs avec intervalles pour la régression, classes avec probabilités pour la classification.</p>
+    <details id="prediction-tolerance-card" class="tolerance-card" open data-preserve-attr="open"><summary>Tolérances acceptables</summary><p class="note">Feu vert : l’intervalle prédictif à 95 % reste dans la tolérance. Orange : jusqu’à 2 fois la tolérance, ou extrapolation. Rouge : au-delà ; relancer un calcul éléments finis. Laissez vide pour ne pas afficher de feu.</p>
+      <form id="prediction-tolerances" class="tolerance-controls" onsubmit="return false" data-on:input__debounce.400ms="@post('/ui/tolerances', {contentType: 'form'})" data-on:change="@post('/ui/tolerances', {contentType: 'form'})">
+        {% for t in p.tolerances %}<div class="tolerance-field"><strong>{{ t.name }}</strong><div class="tolerance-inputs"><input name="tol-{{ loop.index0 }}" type="text" inputmode="decimal" placeholder="{{ t.placeholder }}" value="{{ t.value }}" aria-label="Tolérance pour {{ t.name }}" aria-invalid="{{ 'true' if t.invalid else 'false' }}"><select name="mode-{{ loop.index0 }}" aria-label="Type de tolérance pour {{ t.name }}"{% if t.categorical %} disabled{% endif %}>{{ options(t.modes, t.mode) }}</select></div></div>{% endfor %}
+      </form></details>
+    <form id="prediction-form" onsubmit="return false" data-on:submit="@post('/ui/predict', {contentType: 'form'})"><div id="prediction-inputs" class="prediction-inputs">
+      {% for f in p.fields %}<label>{{ f.name }}{% if f.categorical %}<select name="x-{{ f.index }}"{% if busy %} disabled{% endif %}>{% for c in f.categories %}<option{% if c == f.value %} selected{% endif %}>{{ c }}</option>{% endfor %}</select>{% else %}<input name="x-{{ f.index }}" type="text" inputmode="decimal" value="{{ f.value }}" required{% if busy %} disabled{% endif %}>{% endif %}<small>{{ f.hint }}</small></label>{% endfor %}
+      </div><button class="primary-button" id="predict-button" type="submit"{% if busy %} disabled{% endif %}>Calculer la prédiction</button></form>
+    {% if p.error %}<p id="prediction-error" class="error" role="alert">{{ p.error }}</p>{% endif %}
+    {% if p.output %}<div id="prediction-output" class="prediction-output" role="status" aria-live="polite">
+      {% for card in p.output.cards %}<div class="prediction-item"><strong>{{ card.title }}</strong><p>{{ card.detail }}</p>{% if card.light %}{% if card.light.level %}<span class="light light-{{ card.light.level }}">{{ card.light.label }}</span>{% endif %}<small class="light-detail">{{ card.light.detail }}</small>{% endif %}</div>{% endfor %}
+      {% if p.output.outside %}<p class="extrapolation">Extrapolation : {{ p.output.outside }} hors de la plage d’apprentissage. La prédiction peut être moins fiable.</p>{% endif %}
+    </div>{% endif %}
+  </section>
+  <details class="excel-card" id="excel-card" data-preserve-attr="open"{% if e %} open{% endif %}><summary>Prédire depuis un fichier Excel</summary><p class="note">Choisissez les colonnes correspondant aux entrées du modèle et celle où écrire les prédictions. Vous téléchargerez une copie complétée, avec les autres feuilles et la présentation conservées.</p>
+    <button id="excel-choose" class="secondary-button" type="button"{% if busy %} disabled{% endif %} data-on:click="document.getElementById('excel-file').click()">Choisir un classeur Excel</button>
+    <form id="excel-upload" enctype="multipart/form-data" hidden><input id="excel-file" name="file" type="file" accept=".xlsx" data-on:change="@post('/ui/excel/upload', {contentType: 'form'})"></form>
+    {% if e %}<p id="excel-filename" class="note">{{ e.workbook.filename }}</p>
+    <form id="excel-settings" onsubmit="return false" data-on:change="@post('/ui/excel/settings', {contentType: 'form'})">
+      <div class="control-grid"><label>Feuille<select id="excel-sheet" name="sheet">{% for sheet in e.workbook.sheets %}<option{% if sheet.name == e.sheet %} selected{% endif %}>{{ sheet.name }}</option>{% endfor %}</select></label><label>Ligne des titres<input id="excel-header" name="header" type="number" min="1" value="{{ e.header }}"></label></div>
+      <button id="excel-inspect" class="secondary-button" type="button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/excel/inspect')">Lire les colonnes</button>
+      {% if e.info %}<div id="excel-mapping-panel">
+        <div id="excel-mapping" class="control-grid">{% for name in excel.features %}<label>Entrée : {{ name }}<select name="in-{{ name }}"><option value="">Choisir une colonne</option>{% for c in e.info.columns %}<option value="{{ c.index }}"{% if c.index | string == e.mapping[name] %} selected{% endif %}>{{ c.letter }} — {{ c.name or 'Sans titre' }}</option>{% endfor %}</select></label>{% endfor %}</div>
+        <div id="excel-outputs" class="control-grid">{% for name in excel.targets %}<label>Sortie : {{ name }}<select name="out-{{ name }}"><option value="new">Ajouter « {{ name }} prédit »</option>{% for c in e.info.columns %}<option value="{{ c.index }}"{% if c.index | string == e.outputs[name] %} selected{% endif %}>{{ c.letter }} — {{ c.name or 'Sans titre' }}</option>{% endfor %}</select></label>{% endfor %}</div>
+        <div class="control-grid"><label>Première ligne à prédire<input id="excel-first" name="first" type="number" min="2" value="{{ e.first }}"></label><label>Dernière ligne à prédire<input id="excel-last" name="last" type="number" min="2" value="{{ e.last }}"></label></div>
+        <label class="check-label"><input id="excel-overwrite" name="overwrite" type="checkbox"{% if e.overwrite %} checked{% endif %}>Remplacer les valeurs déjà présentes dans les colonnes de sortie</label>
+        <button id="excel-predict" class="primary-button" type="button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/excel/predict', {contentType: 'form'})">Prédire et télécharger le classeur</button>
+      </div>{% endif %}
+    </form>
+    {% endif %}
+    <p id="excel-message" class="note" role="status" aria-live="polite">{{ e.message if e else '' }}</p>
+  </details></section>

@@ -47,7 +47,7 @@ class Plot(Flowable):
             yv=[v for t in self.traces for v in t['y'] if v is not None]
             for t in self.traces:
                 for key in ('lower','upper'):
-                    if key in t: yv.extend(t[key])
+                    if t.get(key) is not None: yv.extend(t[key])
             def axis(values):
                 numeric=bool(values) and all(isinstance(v,(int,float,np.number)) and not isinstance(v,bool) for v in values)
                 if not numeric:
@@ -67,7 +67,7 @@ class Plot(Flowable):
                 color=colors.HexColor(t.get('color',PALETTE[i%len(PALETTE)]));c.setStrokeColor(color);c.setFillColor(color);c.setLineWidth(1.5)
                 pairs=[(x,y) for x,y in zip(t['x'],t['y']) if x is not None and y is not None]
                 if not pairs:continue
-                if 'lower' in t:
+                if t.get('lower') is not None:
                     c.setFillColor(colors.HexColor('#E5EDFC'));path=c.beginPath();path.moveTo(xf(t['x'][0]),yf(t['lower'][0]))
                     for x,y in zip(t['x'][1:],t['lower'][1:]):path.lineTo(xf(x),yf(y))
                     for x,y in zip(reversed(t['x']),reversed(t['upper'])):path.lineTo(xf(x),yf(y))
@@ -175,9 +175,11 @@ def make_report(job):
     if result:
         for number,o in enumerate(result.get('outputs',[dict(result,type='numeric')]),2):
             story.append(PageBreak());heading(f"{number}. Sortie : {o['target']}")
-            story.append(paragraph(f"{'Classification' if o.get('type')=='categorical' else 'Régression'} - noyau {o['kernel']} - calcul d’entraînement : {o['device']}."))
+            family=o.get('family','GP')
+            story.append(paragraph(f"{'Classification' if o.get('type')=='categorical' else 'Régression'} - modèle retenu {family} · {o['kernel']} - calcul d’entraînement : {o['device']}."
+                                   +('' if family=='GP' else ' Ce modèle ne fournit pas d’incertitude : pas d’intervalle ni de couverture.')))
             labels={'rmse':'RMSE','mae':'MAE','coverage':'Couverture à 95 % (%)','accuracy':'Exactitude (%)','f1':'F1 macro','log_loss':'Log-loss'}
-            table(['Indicateur de test','Valeur'],[[labels.get(k,k),v] for k,v in o['metrics'].items()])
+            table(['Indicateur de test','Valeur'],[[labels.get(k,k),v] for k,v in o['metrics'].items() if v is not None])
             heading('Prédictions sur le test',1)
             parity=o['parity']
             if o.get('type')=='categorical':
@@ -187,7 +189,10 @@ def make_report(job):
             else:
                 lo=min(parity['actual']+parity['predicted']);hi=max(parity['actual']+parity['predicted'])
                 story.append(Plot([dict(x=[lo,hi],y=[lo,hi],color='#A3B1C4'),dict(x=parity['actual'],y=parity['predicted'],mode='scatter')],'Valeur réelle','Valeur prédite',width=body_width))
-                table(['Réel','Prédit','Sigma','IC95 bas','IC95 haut'],[[a,m,s,m-1.96*s,m+1.96*s] for a,m,s in zip(parity['actual'],parity['predicted'],parity['std'])])
+                if parity.get('std') is None:
+                    table(['Réel','Prédit'],[[a,m] for a,m in zip(parity['actual'],parity['predicted'])])
+                else:
+                    table(['Réel','Prédit','Sigma','IC95 bas','IC95 haut'],[[a,m,s,m-1.96*s,m+1.96*s] for a,m,s in zip(parity['actual'],parity['predicted'],parity['std'])])
             heading('Distribution des sorties observées',1)
             values=result['data'].get('y_by_target',{}).get(o['target'],result['data']['y'])
             if o.get('type')=='categorical':
@@ -205,13 +210,13 @@ def make_report(job):
                 else:
                     traces=[dict(x=slice['train_x'],y=slice['train_y'],mode='scatter',color='#A3B1C4'),dict(x=slice['x'],y=slice['mean'],lower=slice['lower'],upper=slice['upper'],color=BLUE)]
                 story.append(Plot(traces,slice['name'],'Probabilité' if o.get('type')=='categorical' else o['target'],width=body_width))
-            heading('Comparaison des noyaux et paramètres',1)
-            table(['Noyau',o.get('score_name','RMSE')+' CV','Écart-type','Durée (s)','Alertes'],[[r['name'],r.get('score',r.get('rmse')),r['std'],r['seconds'],r['warnings']] for r in o['ranking']])
+            heading('Comparaison des modèles candidats et paramètres',1)
+            table(['Modèle',o.get('score_name','RMSE')+' CV','Écart-type','Durée (s)','Alertes'],[[r.get('family','GP')+' · '+r['name'],r.get('score',r.get('rmse')),r['std'],r['seconds'],r.get('warnings',0)] for r in o['ranking']])
             if o.get('baselines'):
-                story.append(paragraph('Comparaison avec KRR et SVR à noyaux ARD (une longueur par entrée, apprise comme pour le GP), sur les mêmes plis et le même test réservé. Le modèle livré reste le GP.'))
-                best=o['ranking'][0]
-                table(['Modèle','RMSE CV','Écart-type','RMSE test','MAE test'],[['GP · '+best['name'],best.get('score',best.get('rmse')),best['std'],o['metrics']['rmse'],o['metrics']['mae']]]
-                      +[[b['name'],b['score'],b['std'],b['rmse'],b['mae']] for b in o['baselines']])
+                story.append(paragraph('KRR et SVR à noyaux ARD (une longueur par entrée encodée), sur les mêmes plis et le même test réservé. Le meilleur score de validation croisée est livré, quelle que soit la famille.'))
+                gp=next((r for r in o['ranking'] if r.get('family','GP')=='GP'),None)
+                rows=[['GP · '+gp['name'],gp.get('score',gp.get('rmse')),gp['std'],o['metrics']['rmse'],o['metrics']['mae']]] if gp and family=='GP' and gp['name']==o['kernel'] else []
+                table(['Modèle','RMSE CV','Écart-type','RMSE test','MAE test'],rows+[[b['name'],b['score'],b['std'],b['rmse'],b['mae']] for b in o['baselines']])
             story.append(paragraph(o['optimized_kernel']))
             if o.get('bound_diagnostics'):
                 table(['Paramètre','Valeur','Minimum','Maximum','Position'],[[r['name'],r['value'],r['lower'],r['upper'],r['hit'] or 'Dans les bornes'] for r in o['bound_diagnostics']])

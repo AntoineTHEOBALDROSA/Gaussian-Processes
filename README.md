@@ -21,7 +21,7 @@ Sous Windows : créer un environnement Python 3.11 ou supérieur, installer les 
 
 ## Choisir les variables et les sorties
 
-Importer un CSV ou un XLSX (première feuille, première ligne = titres). Limites : 20 Mo et 10 000 observations (réglable avec la variable d’environnement `GP_MAX_POINTS`). Au-delà de 2 000 points d’apprentissage, le choix du noyau et des hyperparamètres se fait sur un sous-échantillon de 2 000 points. Cette taille se règle dans **Réglages de l’analyse → Sous-échantillon de recherche** (entre 100 et 10 000 points ; valeur par défaut modifiable avec `GP_SEARCH_POINTS`). Elle est conservée dans le `.gpmodel` et réutilisée par **Ajouter des résultats**. Le coût de la recherche croît comme n³ : passer de 2 000 à 1 000 points la rend environ 8 fois plus rapide ; les modèles évalué et livré sont ensuite ajustés sur tous les points avec ces hyperparamètres fixés, ce qui reste un GP exact. Le nombre de processus parallèles est réduit si la mémoire manque (un ajustement à n points demande quelques matrices n × n, soit environ 3 Go à 10 000 points). Les fichiers .gpmodel n’enregistrent plus la factorisation de Cholesky : elle est recalculée à l’ouverture. Il n’y a plus de limite fixe à 3 ou 20 entrées ni à 50 colonnes : toutes les colonnes importées peuvent être sélectionnées. La mémoire et le temps du GP exact restent des limites pratiques. L’encodage dense des entrées est limité à 256 Mo.
+Importer un CSV ou un XLSX (première feuille, première ligne = titres). Limites : 20 Mo et 10 000 observations (réglable avec la variable d’environnement `GP_MAX_POINTS`). Au-delà de 2 000 points d’apprentissage, le choix du noyau et des hyperparamètres se fait sur un sous-échantillon de 2 000 points. Cette taille se règle dans **Réglages de l’analyse → Sous-échantillon de recherche** (entre 100 et 10 000 points ; valeur par défaut modifiable avec `GP_SEARCH_POINTS`). Elle est conservée dans le fichier du modèle et réutilisée par **Ajouter des résultats**. Le coût de la recherche croît comme n³ : passer de 2 000 à 1 000 points la rend environ 8 fois plus rapide ; les modèles évalué et livré sont ensuite ajustés sur tous les points avec ces hyperparamètres fixés, ce qui reste un GP exact. Le nombre de processus parallèles est réduit si la mémoire manque (un ajustement à n points demande quelques matrices n × n, soit environ 3 Go à 10 000 points). L’application recalcule la factorisation de Cholesky à l’ouverture d’un modèle. Il n’y a plus de limite fixe à 3 ou 20 entrées ni à 50 colonnes : toutes les colonnes importées peuvent être sélectionnées. La mémoire et le temps du GP exact restent des limites pratiques. L’encodage dense des entrées est limité à 256 Mo.
 
 Chaque ligne de la liste de variables contient un rôle **Ignorer / Entrée / Sortie** et un type **Numérique / Catégorie**. La recherche et les commandes de sélection des entrées facilitent les fichiers larges. Une colonne ne peut pas être simultanément entrée et sortie. Les identifiants reconnus sont ignorés par défaut.
 
@@ -37,13 +37,30 @@ Le mode rapide utilise 3 plis et 0 relance par pli, le mode complet 5 plis et 2 
 
 Le choix du noyau se fait indépendamment pour chaque sortie, par RMSE moyenne en régression et log-loss moyenne en classification. Le modèle ajusté sur les 80 % d’apprentissage est évalué sur le test réservé ; le modèle livré (prédictions, Excel, plan d’expériences, sauvegarde) est ensuite réentraîné sur 100 % des points, en partant de ses hyperparamètres. Les métriques affichées restent celles du test réservé. Le test affiche RMSE/MAE/couverture à 95 % ou exactitude/F1 macro/log-loss/matrice de confusion. Les intervalles et probabilités ne garantissent pas une couverture ou une calibration parfaite.
 
-Pour chaque sortie numérique, l’onglet **Noyaux** compare aussi le GP à trois modèles de référence évalués sur les mêmes plis et le même test réservé : KRR à noyau RBF ARD, KRR à noyau Matérn 3/2 ARD et SVR à noyau RBF ARD. Comme le GP, ils apprennent une longueur par entrée. La KRR minimise l’erreur « laisser une configuration de côté » (formule exacte, L-BFGS-B avec gradient analytique) sur au plus 1 000 points, puis est ajustée sur tous les points. La SVR reprend les longueurs de la KRR RBF et optimise C et ε par validation croisée interne sur au plus 300 points, en partant de l’équivalent KRR (C ≈ 1/(2α)) ; chaque SVR est ajustée sur au plus 2 000 points avec un nombre d’itérations borné. Sur un jeu de 6 000 points, ces références ajoutent environ 30 s à l’étude. Ils ne fournissent pas d’intervalle : le modèle livré reste le GP. Ces références ne sont pas recalculées par **Ajouter des résultats**.
+**Modèles candidats** (Réglages de l’analyse) : cochez les modèles à mettre en concurrence. Ce sont les noyaux GP (banque simple, et banque élargie sur CPU), KRR à noyau RBF ARD, KRR à noyau Matérn 3/2 ARD et SVR à noyau RBF ARD. Par défaut : les 4 noyaux GP simples, les deux KRR et la SVR. Tous sont évalués sur les mêmes plis ; **le meilleur score de validation croisée est livré, quelle que soit sa famille**. L’onglet **Noyaux** affiche le classement complet.
+
+KRR et SVR ne font que de la régression : une sortie catégorielle demande au moins un noyau GP coché. Elles **ne fournissent pas d’incertitude**. Quand l’une d’elles est livrée pour une sortie :
+- pas d’intervalle à 95 % (coupes, prédictions de test, formulaire **Prédire**), pas de couverture ni de feu de tolérance ;
+- le CSV de test ne contient que la valeur prédite ;
+- le plan d’expériences ignore cette sortie dans le critère d’incertitude (distance et diversité seulement) ;
+- le fichier ONNX n’a que la sortie `mean` ;
+- **Ajouter des résultats** réajuste le modèle avec les mêmes hyperparamètres.
+
+Comme le GP, KRR et SVR apprennent une longueur par entrée. La KRR minimise l’erreur « laisser une configuration de côté » (formule exacte, L-BFGS-B avec gradient analytique) sur au plus 1 000 points, puis est ajustée sur tous les points. La SVR reprend les longueurs de la KRR RBF et optimise C et ε par validation croisée interne sur au plus 300 points, en partant de l’équivalent KRR (C ≈ 1/(2α)) ; chaque SVR est ajustée sur au plus 2 000 points avec un nombre d’itérations borné. Sur un jeu de 6 000 points, KRR et SVR ajoutent environ 30 s à l’étude.
 
 Le sélecteur **Sortie à explorer** change les métriques et les graphiques. Les coupes fixent les autres entrées à leur médiane numérique ou leur modalité la plus fréquente. Les axes du graphique des données permettent de choisir n’importe quelle entrée. La matrice représente les variables numériques et catégorielles (histogrammes, effectifs et nuages de points). Le tableau affiche toutes les lignes en défilement virtualisé.
 
 Dans la vue **Prédire**, le formulaire **Prédire un nouveau point** calcule toutes les sorties simultanément, sans fit. Les catégories utilisent des listes de modalités connues. Les valeurs numériques hors plage d’apprentissage sont signalées. Les prédictions de test sont exportables en CSV.
 
 La navigation distingue **Configurer le modèle**, **Explorer les résultats** et **Prédire** et **Plan d’expériences**. **Nouveau modèle** permet de repartir sur un autre fichier. Les études restent en mémoire (10 imports et 10 analyses) jusqu’à l’arrêt du serveur. Un seul entraînement est exécuté à la fois.
+
+## Bibliothèque
+
+La barre latérale gauche liste les **modèles** et les **jeux de données** enregistrés sur le serveur ; un clic ouvre l’élément (les jeux de données repassent à la configuration, les modèles s’ouvrent sans nouvel entraînement). L’enregistrement est automatique : chaque fichier importé (un même fichier n’est gardé qu’une fois), chaque analyse terminée, chaque version issue de **Ajouter des résultats** et chaque modèle ouvert depuis un fichier. Un modèle à plusieurs sorties donne une entrée par sortie ; toutes sont surlignées quand l’analyse est affichée. Les boutons ✎ et × renomment ou suppriment un élément.
+
+Chaque jeu de données garde les résultats des modèles entraînés dessus : l’onglet **Résultats enregistrés** les classe sortie par sortie selon leur erreur sur leur test réservé. Pour une sortie numérique avec au moins deux modèles, **Comparer deux modèles** ouvre la comparaison point par point (adaptée de `comparateur/`) : indicateurs, prédit vs réel, erreur selon une colonne, distribution des erreurs, RMSE par groupe et détail des lignes. Deux jeux de points : **Test commun** (lignes réservées au test par les deux modèles, prédites par les modèles qui ne les ont pas vues ; comparaison juste) et **Tout le jeu** (modèles livrés, réajustés sur toutes les données ; la colonne « Jeu de test » indique le rôle de chaque ligne).
+
+Les fichiers sont dans le dossier `library/` du projet (ou celui indiqué par la variable d’environnement `GP_LIBRARY`) : `datasets/` contient les fichiers importés tels quels, `models/` un fichier `.onnx.zst` par sortie (les entrées `.gpmodel` antérieures restent lisibles), chacun avec une petite description JSON. Le dossier est ignoré par git. La bibliothèque est commune à tous les navigateurs connectés au même serveur.
 
 ## Plan d’expériences
 
@@ -72,7 +89,20 @@ Les feux s’affichent aussi dans **Prédire** : vert si l’intervalle à 95 % 
 
 ## Sauvegarder, rouvrir, prédire dans Excel
 
-**Sauvegarder le modèle** télécharge un `.gpmodel` avec les données, les réglages, les encodages et tous les postérieurs de régression/classification. **Ouvrir un modèle** les reconstitue sur CPU sans nouvel entraînement. Format ZIP versionné avec JSON et tableaux NumPy numériques, sans pickle/joblib. Les anciennes sauvegardes numériques v1 restent prises en charge ; les études mixtes utilisent v2. Maximum 100 Mo téléchargés à l’ouverture, 160 Mo décompressés. Le dernier plan généré est conservé dans la session serveur pour le rapport, pas dans la sauvegarde du modèle ; conserver son CSV séparément.
+**Sauvegarder le modèle** télécharge un fichier `.onnx.zst` **par sortie** (`<fichier>-<sortie>.onnx.zst`) : un modèle ONNX autonome compressé en zstd. **Ouvrir un modèle** le reconstitue sur CPU sans nouvel entraînement ; il accepte aussi un `.onnx` non compressé et les anciennes sauvegardes `.gpmodel` (une ancienne sauvegarde à plusieurs sorties est découpée en autant d’entrées de bibliothèque). Maximum 100 Mo envoyés à l’ouverture.
+
+Utilisation hors de l’application (ONNX Runtime en Python, C++, C#, Java…) : décompresser avec zstd (`zstd -d modele.onnx.zst`, ou `zstandard` en Python), puis donner une entrée par variable, nommée comme la colonne, de forme `[N, 1]` : `double` pour une variable numérique, chaîne pour une catégorie (une modalité inconnue donne des indicatrices nulles). Le graphe applique l’encodage, la standardisation, le noyau appris et le posterior du GP (opset 17 et `ai.onnx.ml` 3).
+- Régression : `mean` (moyenne prédite) et `std` (écart-type prédictif, bruit compris, dans l’unité de la sortie). `std` demande une matrice n × n : il n’est exporté que jusqu’à 3 000 points d’apprentissage (variable `GP_ONNX_STD_POINTS`).
+- Classification : `probabilities` `[N, classes]` (approximation de Laplace et quadrature de Gauss-Hermite, comme l’application) et `label`. Au-delà du même budget (une matrice n × n par classe), les probabilités sont prises au mode latent : même classe prédite en binaire, probabilités moins nuancées.
+
+```python
+import numpy as np, onnxruntime as ort, zstandard
+raw = zstandard.ZstdDecompressor().stream_reader(open('essais-Force.onnx.zst', 'rb')).read()
+session = ort.InferenceSession(raw)
+mean, std = session.run(None, {'X': np.array([[0.3]]), 'Matiere': np.array([['acier']])})
+```
+
+Les propriétés personnalisées ONNX (`metadata_props`) décrivent le modèle en JSON : `gp.inputs` (variables, modalités, plages), `gp.outputs`, `gp.classes`, `gp.model` (noyau, normalisation), `gp.study` (réglages, partage apprentissage/test, résultats et graphiques de cette sortie, avec les seules colonnes utilisées) et `gp.predictions_csv` (prédictions de test). L’application ne lance jamais le graphe à l’ouverture : elle relit les tableaux du posterior et les contrôle. Le dernier plan généré est conservé dans la session serveur pour le rapport, pas dans la sauvegarde du modèle ; conserver son CSV séparément.
 
 **Prédire depuis un fichier Excel** permet de choisir une feuille, les titres, les colonnes d’entrée et une colonne de destination pour chaque sortie. On peut créer plusieurs colonnes à la suite du tableau. Les résultats comprennent nombres et étiquettes de classe. Les cellules remplies sont conservées par défaut, individuellement par sortie. Les entrées incomplètes, nombres non finis ou modalités inconnues font ignorer la ligne, avec bilan des cellules écrites et numéros concernés. Limites : 20 Mo, 10 000 lignes par traitement et limites de colonnes Excel.
 
@@ -132,6 +162,11 @@ Puis lancer le serveur sur la machine distante et ouvrir `http://127.0.0.1:8000`
 | `model_io.py`, `bundle_io.py` | Archives portables v1/v2 sans code exécutable. |
 | `report_export.py`, `excel_prediction.py` | Rapport complet et écriture des sorties dans Excel. |
 | `api.py`, `app.py` | Import, calcul en arrière-plan, endpoints et serveur local. |
+| `web/` | Interface web : état de chaque navigateur, pages HTML (`web/views/`), graphiques Plotly et formules préparés sur le serveur. |
+
+### Interface (Datastar)
+
+L’interface est rendue par le serveur avec [Datastar](https://data-star.dev) 1.0.5, livré dans `static/vendor/datastar` (licence MIT) pour fonctionner hors ligne. Le serveur garde l’état de chaque navigateur (cookie `gp_ui`, en mémoire) : chaque clic ou saisie envoie une requête `/ui/...`, le serveur met l’état à jour et renvoie le HTML de la page ; Datastar ne remplace que ce qui a changé. Le suivi d’un calcul est un flux SSE (`/ui/progress`). Les figures Plotly sont construites en Python (`web/charts.py`) et `static/ui.js` se contente de les dessiner, avec les formules KaTeX, le glisser-déposer et l’indicateur de chargement. Les endpoints JSON `/api/...` restent disponibles pour les scripts et les tests. Un redémarrage du serveur efface l’état des navigateurs (pas les fichiers ni les modèles de la bibliothèque) : la page revient à l’import.
 
 ## Modifier le calcul Python
 
@@ -170,6 +205,6 @@ cd website
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-Les notebooks et `main.py` ne sont pas modifiés. Les modules du site sont autonomes. Une modification Python nécessite un redémarrage ; une modification HTML/CSS/JS nécessite une actualisation du navigateur.
+Les notebooks et `main.py` ne sont pas modifiés. Les modules du site sont autonomes. Une modification Python ou d’un gabarit `web/views/*.html` nécessite un redémarrage ; une modification CSS/JS nécessite une actualisation du navigateur.
 
 Les formules du noyau retenu sont rendues en LaTeX avec [KaTeX](https://katex.org/docs/api), livré dans `static/vendor/katex` (licence MIT) pour fonctionner hors ligne. Les couleurs et le survol du tableau relient les symboles aux paramètres ; en classification multiclasse, un sélecteur affiche les paramètres de chaque classifieur un contre tous.

@@ -1,0 +1,70 @@
+{% from 'macros.html' import plot, options, table %}{% set pl = planner %}{% set p = pl.p %}
+<section id="planner" aria-labelledby="planner-title">
+  <div class="planner-intro"><p class="eyebrow">PRÉPARER LES PROCHAINES SIMULATIONS</p><h3 id="planner-title">Plan d’expériences</h3><p>Définissez les domaines et les contraintes, puis créez un plan initial ou proposez des points complémentaires avec le modèle.</p></div>
+  <form id="design-form" onsubmit="return false" data-signals:_domain="''"
+        data-on:change="evt.target.matches('[data-local]') || @post('/ui/planner', {contentType: 'form'})"
+        data-on:input__debounce.500ms="evt.target.matches('[data-local], select, [type=checkbox]') || @post('/ui/planner', {contentType: 'form'})"
+        data-on:submit="@post('/ui/planner/generate', {contentType: 'form'})">
+    <div class="planner-mode"><label>Objectif<select id="design-mode" name="mode"{% if busy %} disabled{% endif %}><option value="lhs"{% if not pl.active %} selected{% endif %}>Créer un plan LHS</option><option value="active"{% if pl.active %} selected{% endif %}{% if not pl.has_model %} disabled{% endif %}>Enrichir avec le modèle entraîné</option></select></label><p id="design-mode-note" class="note">{{ pl.mode_note }}</p></div>
+    <div class="planner-section"><h3>1. Définir les entrées et leurs lois</h3><p class="note">La loi normale est tronquée aux bornes indiquées. Les poids des catégories définissent leurs proportions souhaitées.</p>
+      <label class="field-label" for="domain-search">Rechercher une entrée</label><input id="domain-search" type="search" placeholder="Nom de la variable…" data-local data-bind:_domain>
+      <div id="design-domain" class="design-domain">
+        {% for v in pl.variables %}{% set d = v.domain %}
+        <details id="design-variable-{{ v.index }}" class="design-variable" data-name="{{ v.name | lower }}"{% if v.open %} open{% endif %} data-preserve-attr="open style" data-show="el.dataset.name.includes($_domain.trim().toLowerCase())"><summary>{{ v.name }} · {{ 'catégories' if v.categorical else 'numérique' }}</summary>
+          <div class="control-grid">{% if not v.categorical %}
+            <label>Minimum<input name="d{{ v.index }}-minimum" type="text" inputmode="decimal" value="{{ d.minimum }}"></label>
+            <label>Maximum<input name="d{{ v.index }}-maximum" type="text" inputmode="decimal" value="{{ d.maximum }}"></label>
+            <label>Loi marginale<select name="d{{ v.index }}-distribution">{{ options(pl.distributions, d.distribution) }}</select></label>{% endif %}</div>
+          {% if v.categorical %}<div class="category-weights">{% for c in d.categories %}<label><input type="checkbox" name="d{{ v.index }}-c{{ loop.index0 }}"{% if c.checked %} checked{% endif %}><span>{{ c.value }}</span><input type="number" min="0" step="any" name="d{{ v.index }}-w{{ loop.index0 }}" value="{{ c.weight }}" aria-label="Poids de {{ c.value }} pour {{ v.name }}"></label>{% endfor %}</div>
+          {% else %}
+          {% if d.distribution == 'normal' %}<div class="control-grid normal-parameters"><label>Moyenne<input name="d{{ v.index }}-mean" type="text" inputmode="decimal" value="{{ d.mean }}"></label><label>Écart-type<input name="d{{ v.index }}-std" type="text" inputmode="decimal" value="{{ d.std }}"></label></div>{% endif %}
+          <label class="check-label"><input type="checkbox" name="d{{ v.index }}-integer"{% if d.integer %} checked{% endif %}>Valeurs entières</label>
+          {% endif %}
+        </details>
+        {% endfor %}
+      </div></div>
+    <div class="planner-section"><div class="planner-section-heading"><h3>2. Ajouter les contraintes</h3><button id="add-constraint" type="button" class="secondary-button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/planner/constraint')">+ Ajouter une contrainte</button></div><p class="note">Toutes les conditions doivent être satisfaites.</p>
+      <div id="design-constraints">
+        {% for c in pl.constraints %}{% set k = c.index %}{% set rule = c.rule %}
+        <section id="constraint-{{ k }}-{{ rule.type }}" class="constraint-card"><div class="constraint-header"><select name="c{{ k }}-type" aria-label="Type de contrainte">{% for value, label, enabled in c.types %}<option value="{{ value }}"{% if value == rule.type %} selected{% endif %}{% if not enabled %} disabled{% endif %}>{{ label }}</option>{% endfor %}</select><button type="button" class="icon-button" aria-label="Supprimer cette contrainte" data-on:click="@post('/ui/planner/constraint/{{ k }}/remove')">×</button></div>
+          <div class="constraint-body">
+          {% if rule.type == 'linear' %}
+            <div class="linear-terms">{% for m, name, value in c.coefficients %}<label>{{ name }} ×<input type="text" inputmode="decimal" name="c{{ k }}-coef-{{ m }}" value="{{ value }}" aria-label="Coefficient de {{ name }}"></label>{% endfor %}</div>
+            <label>Comparateur<select name="c{{ k }}-operator" aria-label="Comparateur">{{ options(c.operators, rule.operator) }}</select></label>
+            <label>Limite de la somme<input type="text" inputmode="decimal" name="c{{ k }}-value" value="{{ rule.value }}" aria-label="Limite de la somme"></label>
+            {% if rule.operator == '==' %}<label>Tolérance pour l’égalité<input type="text" inputmode="decimal" name="c{{ k }}-tolerance" value="{{ rule.tolerance }}" aria-label="Tolérance pour l’égalité"></label>{% endif %}
+          {% else %}
+            <label>Entrée à contraindre<select name="c{{ k }}-left" aria-label="Entrée à contraindre">{% for name in c.lefts %}<option{% if name == rule.left %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+            {% if rule.type == 'interval' %}
+            <label>Condition<select name="c{{ k }}-operator" aria-label="Condition">{{ options(c.operators, rule.operator) }}</select></label>
+            <label>Minimum inclus<input type="text" inputmode="decimal" name="c{{ k }}-lower" value="{{ rule.lower }}" aria-label="Minimum inclus"></label>
+            <label>Maximum inclus<input type="text" inputmode="decimal" name="c{{ k }}-upper" value="{{ rule.upper }}" aria-label="Maximum inclus"></label>
+            {% elif rule.type == 'membership' %}
+            <label>Condition<select name="c{{ k }}-operator" aria-label="Condition">{{ options(c.operators, rule.operator) }}</select></label>
+            <div class="constraint-categories">{% for value in c.categories %}<label><input type="checkbox" name="c{{ k }}-allow-{{ loop.index0 }}"{% if value in rule.allowed %} checked{% endif %}>{{ value }}</label>{% endfor %}</div>
+            {% else %}
+            <label>Comparateur<select name="c{{ k }}-operator" aria-label="Comparateur">{{ options(c.operators, rule.operator) }}</select></label>
+            <label>Comparer avec<select name="c{{ k }}-kind" aria-label="Comparer avec">{{ options([('feature', 'Une entrée'), ('constant', 'Une constante')], rule.kind) }}</select></label>
+            {% if rule.kind == 'feature' %}<label>Entrée comparée<select name="c{{ k }}-feature" aria-label="Entrée comparée">{% for name in c.rights %}<option{% if name == rule.feature %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+            {% else %}<label>Valeur constante<input type="text" inputmode="{{ 'text' if c.categorical else 'decimal' }}" name="c{{ k }}-constant" value="{{ rule.constant }}" aria-label="Valeur constante"></label>{% endif %}
+            {% if rule.type == 'distance' %}<label>Écart absolu<input type="text" inputmode="decimal" name="c{{ k }}-value" value="{{ rule.value }}" aria-label="Écart absolu"></label>{% endif %}
+            {% endif %}
+          {% endif %}
+          </div></section>
+        {% endfor %}
+      </div>
+      {% if not pl.constraints %}<p id="no-constraints" class="note">Aucune contrainte ajoutée.</p>{% endif %}</div>
+    <div class="planner-section"><h3>3. Choisir la taille du plan</h3><div class="control-grid"><label>Nombre de points<input id="design-count" name="count" type="number" min="1" max="{{ pl.count_max }}" value="{{ p.count }}" required></label><label>Graine aléatoire<input id="design-seed" name="seed" type="number" min="0" max="4294967295" value="{{ p.seed }}" required></label>{% if pl.active %}<label id="design-pool-field">Réservoir de candidats<input id="design-pool" name="pool" type="number" min="1" max="32768" value="{{ p.pool }}"></label>{% endif %}</div>
+      {% if not pl.active %}<label id="design-exclude-field" class="check-label"><input id="design-exclude" name="exclude" type="checkbox"{% if p.exclude %} checked{% endif %}>Exclure les configurations déjà présentes dans le fichier</label>{% endif %}
+      {% if pl.active %}<div id="design-model-settings"><label class="field-label" for="design-target">Sorties utilisées pour la priorité</label><select id="design-target" name="target"><option value="">Toutes les sorties, poids égaux</option>{% for name in pl.outputs %}<option{% if name == p.target %} selected{% endif %}>{{ name }}</option>{% endfor %}</select><p class="note">Les incertitudes sont comparées par rang pour ne pas favoriser une sortie à cause de son unité. Pour une classe, on utilise l’entropie des probabilités.</p>
+        <label class="check-label"><input id="design-focus" name="focus" type="checkbox"{% if p.focus and pl.focus_output %} checked{% endif %}{% if not pl.focus_output %} disabled{% endif %}>Filtrer selon une sortie prédite</label>
+        {% if p.focus and pl.focus_output %}{% if pl.focus_output.type == 'categorical' %}<label id="design-focus-category">Classe prédite recherchée<select id="design-class" name="klass">{% for c in pl.classes %}<option{% if c == p.klass %} selected{% endif %}>{{ c }}</option>{% endfor %}</select></label>
+        {% else %}<div id="design-focus-numeric" class="control-grid"><label>Valeur minimale<input id="design-ymin" name="ymin" type="text" inputmode="decimal" value="{{ p.ymin }}"></label><label>Valeur maximale<input id="design-ymax" name="ymax" type="text" inputmode="decimal" value="{{ p.ymax }}"></label></div>{% endif %}{% endif %}
+      </div>{% endif %}</div>
+    <section class="design-preview" aria-label="Points connus et proposés"><h3>Points connus et proposés</h3><div class="control-grid"><label>Axe X<select id="design-x" name="x">{{ options(pl.axes_x, p.x) }}</select></label><label>Axe Y<select id="design-y" name="y">{{ options(pl.axes_y, p.y) }}</select></label></div>
+      {{ plot('design-chart', pl.chart, 'research-chart', 'Points connus et proposés') }}</section>
+    <button id="design-generate" type="submit" class="primary-button"{% if busy %} disabled{% endif %}>Générer le plan</button>
+  </form>
+  <p id="design-message" class="note" role="status" aria-live="polite">{{ p.message }}</p>
+  {% if pl.table %}<section id="design-results"><div class="planner-section-heading"><h3>Configurations proposées</h3><a id="design-download" class="secondary-button" href="/ui/planner/plan.csv" download>Télécharger les points (.csv)</a></div><p id="design-diagnostics" class="note">{{ pl.diagnostics }}</p><div id="design-table" class="table-scroll">{{ table(pl.table.headers, pl.table.rows) }}</div></section>{% endif %}
+</section>

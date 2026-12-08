@@ -19,6 +19,8 @@ REGRESSION_JITTER = 1e-10
 
 def regression_state(model):
     from model_io import SavedModel
+    if getattr(model, 'uncertainty', True) is False:
+        raise ValueError('Un modèle KRR/SVR s’enregistre en ONNX uniquement.')
     if isinstance(model, SavedModel):
         return model.kernel, model.arrays
     fitted = model.model

@@ -130,8 +130,8 @@ class ModelBundle:
                 output[name] = dict(type='categorical', classes=model.classes, probabilities=p,
                                     labels=np.asarray(model.classes)[p.argmax(axis=1)])
             else:
-                mean, std = entry['model'].predict(encoded, return_std=True)
-                if not np.isfinite(np.r_[mean, std]).all():
+                mean, std = entry['model'].predict(encoded, return_std=True)  # std None : KRR/SVR sans incertitude
+                if not np.isfinite(mean).all() or (std is not None and not np.isfinite(std).all()):
                     raise ValueError('La prédiction n’est pas finie. Vérifiez l’échelle des entrées.')
                 output[name] = dict(type='numeric', mean=mean, std=std)
         return output

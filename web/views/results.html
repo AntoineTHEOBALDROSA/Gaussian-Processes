@@ -1,0 +1,58 @@
+{% from 'macros.html' import plot, options, table, tex, matrix_grid %}{% set r = results %}
+<div id="results">
+  <form class="output-selection" onsubmit="return false"><label for="result-target">Sortie à explorer</label><select id="result-target" name="target"{% if busy %} disabled{% endif %} data-on:change="@post('/ui/target', {contentType: 'form'})">{% for o in r.outputs %}<option value="{{ o.target }}"{% if o.target == r.target %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select><p class="note">Les métriques et graphiques correspondent à la sortie sélectionnée. Les prédictions et le rapport complet incluent toutes les sorties.</p></form>
+  <div class="metrics" id="metrics">{% for label, value, sub in r.metrics %}<div class="metric"><div class="metric-label">{{ label }}</div><div class="metric-value">{{ value }}</div><div class="metric-sub">{{ sub }}</div></div>{% endfor %}</div>
+  <div class="result-context"><span id="best-kernel">{{ r.best }}</span><a id="download" class="text-link" href="/api/jobs/{{ job_id }}/predictions.csv" download="{{ csv_name }}">Exporter les prédictions (.csv)</a></div>
+  <div class="tabs" role="tablist" aria-label="Graphiques">
+    {% for key, label in r.tabs %}<button type="button" role="tab" id="tab-{{ key }}" aria-controls="chart-panel" aria-selected="{{ 'true' if key == r.tab else 'false' }}"{% if key != r.tab %} tabindex="-1"{% endif %}{% if busy %} disabled{% endif %} data-on:click="@post('/ui/tab/{{ key }}')">{{ label }}{% if key == 'kernels' and r.alerts %}<span id="kernel-alert-badge" class="tab-badge" title="{{ r.alerts }} avertissement(s)">{{ r.alerts }}</span>{% endif %}</button>{% endfor %}
+  </div>
+  <div id="chart-panel" role="tabpanel" aria-labelledby="tab-{{ r.tab }}">
+    <form id="chart-heading" class="chart-heading" onsubmit="return false" data-on:change="@post('/ui/chart', {contentType: 'form'})"><div><h3 id="chart-title">{{ r.title }}</h3><p id="chart-description">{{ r.description }}</p></div>
+      <div class="chart-actions">{% if r.tab == 'slices' %}<select id="slice-variable" name="slice" aria-label="Variable de la coupe"{% if busy %} disabled{% endif %}>{% for name in r.features %}<option value="{{ loop.index0 }}"{% if loop.index0 == r.slice %} selected{% endif %}>{{ name }}</option>{% endfor %}</select>{% endif %}</div>
+    </form>
+    {% if r.tab == 'data' %}
+    <form id="data-axes" class="control-grid" onsubmit="return false" data-on:change="@post('/ui/chart', {contentType: 'form'})">
+      <label>Axe X<select id="data-x-axis" name="x">{% for name in r.features %}<option value="{{ loop.index0 }}"{% if loop.index0 | string == r.axes.x %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+      <label>Axe Y<select id="data-y-axis" name="y">{% for name in r.features %}<option value="{{ loop.index0 }}"{% if loop.index0 | string == r.axes.y %} selected{% endif %}>{{ name }}</option>{% endfor %}<option value="target"{% if r.axes.y == 'target' %} selected{% endif %}>{{ r.target }} (sortie)</option></select></label>
+      <label>Troisième axe (facultatif)<select id="data-z-axis" name="z"><option value=""{% if r.axes.z == '' %} selected{% endif %}>Aucun</option>{% for name in r.features %}<option value="{{ loop.index0 }}"{% if loop.index0 | string == r.axes.z %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+    </form>
+    {% endif %}
+    {% if r.ranges %}<div id="distribution-ranges" class="distribution-ranges"><h4>Plages les moins représentées</h4><ol>{% for range, n in r.ranges %}<li><span>{{ range }}</span><strong>{{ n }} point{{ 's' if n > 1 }}</strong></li>{% endfor %}</ol></div>{% endif %}
+    {% if r.tab == 'learning' %}{% set l = r.learning %}
+    <form id="learning-controls" class="accuracy-question" onsubmit="return false" data-on:input__debounce.400ms="@post('/ui/accuracy', {contentType: 'form'})">
+      <label class="accuracy-label" for="accuracy-input">{% if l.categorical %}Je veux que la classe prédite de <strong>{{ l.target }}</strong> soit fausse au plus <input id="accuracy-input" name="accuracy" type="text" inputmode="decimal" placeholder="10" value="{{ l.value }}" aria-invalid="{{ 'true' if l.invalid else 'false' }}"> % du temps{% else %}Je veux me tromper d’au plus <input id="accuracy-input" name="accuracy" type="text" inputmode="decimal" placeholder="2" value="{{ l.value }}" aria-invalid="{{ 'true' if l.invalid else 'false' }}"> % sur <strong>{{ l.target }}</strong>{% endif %}</label>
+      <p class="note">{{ l.hint }}</p>
+    </form>
+    <div id="learning-panel"><div id="learning-verdict" class="verdict verdict-{{ l.level }}" role="status" aria-live="polite"><strong>{{ l.verdict_title }}</strong>{% for line in l.verdict_lines %}<p>{{ line }}</p>{% endfor %}</div>
+      <details id="learning-details" class="learning-details" data-preserve-attr="open"><summary>Détails</summary><p id="learning-estimate" class="tolerance-estimate">{{ l.estimate }}</p><h4 class="subheading">Courbe d’apprentissage</h4><p id="learning-chart-note" class="note">{{ l.chart_note }}</p>
+        {% if l.chart %}{{ plot('learning-chart', l.chart, 'learning-chart') }}{% endif %}
+        {% if l.history %}<div id="update-history"><h4 class="subheading">Résultats ajoutés</h4><div id="update-table" class="table-scroll">{{ table(l.history_headers, l.history) }}</div></div>{% endif %}
+      </details></div>
+    {% elif r.tab == 'matrix' %}
+    <div id="result-matrix" class="matrix-scroll" tabindex="0" role="region" aria-label="Matrice des entrées du modèle">{{ matrix_grid(r.matrix) }}</div>
+    {% elif r.tab == 'kernels' %}{% set k = r.kernels %}
+    <div id="kernel-table" class="table-scroll">{{ table(k.ranking_headers, k.ranking) }}</div>
+    {% if k.baselines %}<section id="baseline-section"><h4 class="subheading">KRR et SVR sur le test réservé</h4><p class="note">Mêmes plis de validation croisée et même test réservé que le GP. Chaque modèle apprend une longueur par entrée : la KRR minimise l’erreur « laisser un point de côté » (L-BFGS-B), la SVR reprend les longueurs de la KRR RBF et optimise C et ε par validation croisée interne. Le modèle livré est celui qui a le meilleur score de validation croisée ; KRR et SVR ne fournissent pas d’intervalle.</p><div id="baseline-table" class="table-scroll">{{ table(['Modèle', 'Score CV', 'Écart-type', 'RMSE test', 'MAE test', 'Paramètres', 'Durée (s)'], k.baselines) }}</div></section>{% endif %}
+    {% if k.diagnostics %}{% set d = k.diagnostics %}
+    <section id="kernel-diagnostics"><h3>Paramètres appris et bornes</h3>
+      {% if d.variants %}<form onsubmit="return false" data-on:change="@post('/ui/chart', {contentType: 'form'})"><label id="kernel-class-label" class="field-label" for="kernel-class">Paramètres du modèle</label><select id="kernel-class" name="kernel_class" aria-label="Classe du noyau">{% for label in d.variants %}<option value="{{ loop.index0 }}"{% if loop.index0 == d.variant %} selected{% endif %}>Classe : {{ label }}</option>{% endfor %}</select></form>{% endif %}
+      <div id="selected-kernel-formula" class="selected-kernel-formula" aria-label="Formule du noyau sélectionné"><strong>{{ d.title }}</strong>{% for equation in d.equations %}{{ tex(equation) }}{% endfor %}<p class="note">Les couleurs relient chaque paramètre à son terme dans la formule. z désigne les entrées encodées et standardisées.{% if d.point %} KRR et SVR sont livrées sans incertitude.{% endif %}</p></div>
+      {% if d.parameters %}<div id="bounds-table" class="table-scroll"><table><thead><tr>{% for h in ['Paramètre', 'Symbole', 'Valeur', 'Minimum', 'Maximum', 'Position'] %}<th>{{ h }}</th>{% endfor %}</tr></thead><tbody>
+        {% for p in d.parameters %}<tr data-term="{{ p.group }}" tabindex="0" style="--parameter-color:{{ p.color }}"{% if p.hit %} class="bound-hit"{% endif %}><td>{{ p.name }}</td><td>{{ tex(p.symbol, 'latex-symbol', loop.index) }}</td><td>{{ p.value }}</td><td>{{ p.lower }}</td><td>{{ p.upper }}</td><td>{{ p.position }}</td></tr>{% endfor %}
+      </tbody></table></div>{% endif %}
+      <p id="bounds-note" class="note">{{ d.note }}</p>
+    </section>
+    {% endif %}
+    {% if k.show_warnings %}
+    <section id="kernel-warnings" class="kernel-warnings"><h3>Avertissements</h3>
+      {% if k.changes %}<div id="retrain-box" class="retrain-box"><p id="retrain-text">Des hyperparamètres sont proches d’une de leurs bornes. Le réentraînement relance tout le calcul (choix du noyau compris) avec ces bornes élargies :<ul>{% for c in k.changes %}<li>{{ c.label }} · borne {{ c.side }} : {{ c.before }} → {{ c.after }}</li>{% endfor %}</ul>{% if k.restored %}<span>Le calcul repart du fichier de données du modèle.</span>{% endif %}</p>
+        <button id="retrain-bounds" class="secondary-button" type="button"{% if busy %} disabled{% endif %} data-on:click="confirm('Le modèle va être entièrement recalculé avec des bornes élargies et remplacera le modèle actuel. Pensez à le sauvegarder si vous souhaitez le conserver.\n\nLancer le réentraînement ?') && @post('/ui/retrain')">Réentraîner avec des bornes élargies</button></div>{% endif %}
+      {% if k.warnings %}<details id="warnings" class="warnings" data-preserve-attr="open"><summary>{{ k.warnings | length }} message(s) de l’optimiseur — consulter les détails</summary><ul>{% for message in k.warnings %}<li>{{ message }}</li>{% endfor %}</ul></details>{% endif %}
+    </section>
+    {% endif %}
+    {% else %}
+    {{ plot('chart', r.figure, '', r.title) }}
+    {% endif %}
+  </div>
+  <p id="analysis-info" class="analysis-info">{{ r.info }}</p>
+</div>

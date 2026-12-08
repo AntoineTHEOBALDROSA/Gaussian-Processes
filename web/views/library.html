@@ -1,0 +1,28 @@
+<aside id="library" class="library" aria-label="Bibliothèque">
+  <div class="library-head">
+    <h2 data-on:click="$_library = true; localStorage.setItem('gp-library', 'open')">Bibliothèque</h2>
+    <button id="library-toggle" class="library-toggle" type="button" aria-controls="library-body" aria-label="Masquer ou afficher la bibliothèque" title="Masquer ou afficher la bibliothèque" data-on:click="$_library = !$_library; localStorage.setItem('gp-library', $_library ? 'open' : 'closed')"><span class="library-toggle-icon library-when-open" aria-hidden="true">«</span><span class="library-toggle-label library-when-open">Masquer</span><span class="library-toggle-icon library-when-closed" aria-hidden="true">»</span><span class="library-toggle-label library-when-closed">Afficher</span></button>
+  </div>
+  <div id="library-body" class="library-body">
+    {% for kind, title, empty in [('models', 'Modèles', 'Aucun modèle : lancez une analyse.'), ('datasets', 'Jeux de données', 'Aucun fichier : importez des données.')] %}
+    {% set items = library[kind] %}
+    <section class="library-section" aria-labelledby="library-{{ kind }}-title">
+      <h3 id="library-{{ kind }}-title">{{ title }} <span id="library-{{ kind }}-count" class="library-count">{% if items %}({{ items | length }}){% endif %}</span></h3>
+      <ul id="library-{{ kind }}" class="library-list">
+        {% for item in items %}
+        <li id="library-{{ kind }}-{{ item.id }}" class="library-item{% if item.active %} active{% endif %}">
+          <button type="button" class="library-open" title="{{ item.name }}"{% if item.active %} aria-current="true"{% endif %}{% if busy %} disabled{% endif %} data-on:click="@post('/ui/library/{{ kind }}/{{ item.id }}/open')"><strong>{{ item.name }}</strong>{% for line in item.details %}<span>{{ line }}</span>{% endfor %}</button>
+          <div class="library-actions">
+            <button type="button" title="Renommer" aria-label="Renommer « {{ item.name }} »" data-name="{{ item.name }}"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/library/{{ kind }}/{{ item.id }}/rename', {payload: {name: prompt('Nouveau nom :', el.dataset.name)}})">✎</button>
+            <button type="button" title="Supprimer" aria-label="Supprimer « {{ item.name }} »" data-name="{{ item.name }}"{% if busy %} disabled{% endif %} data-on:click="confirm('Supprimer {{ 'ce modèle' if kind == 'models' else 'ce jeu de données' }} « ' + el.dataset.name + ' » de la bibliothèque ? Le fichier sera effacé de ce serveur.') && @post('/ui/library/{{ kind }}/{{ item.id }}/delete')">×</button>
+          </div>
+        </li>
+        {% else %}
+        <li class="library-empty">{{ empty }}</li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endfor %}
+    <p class="library-note">Fichiers importés et modèles entraînés sont enregistrés automatiquement sur ce serveur.</p>
+  </div>
+</aside>

@@ -1,3 +1,4 @@
+import os, tempfile; os.environ.setdefault('GP_LIBRARY', tempfile.mkdtemp(prefix='gp-library-test-'))  # jamais la vraie bibliothèque
 import io
 import time
 import unittest
@@ -108,7 +109,9 @@ class RefitAndUpdateTests(unittest.TestCase):
         self.assertEqual(state['update']['rows'], 2)
         prediction = client.post(f'/api/jobs/{update_id}/predict', json={'values': {'X': .3, 'Matiere': 'acier'}})
         self.assertEqual(prediction.status_code, 200, prediction.get_json())
-        self.assertEqual(client.get(f'/api/jobs/{update_id}/model.gpmodel').status_code, 200)
+        files = client.get(f'/api/jobs/{update_id}/models').get_json()['files']
+        self.assertEqual([f['target'] for f in files], ['Force', 'Etat'])  # un fichier ONNX par sortie
+        self.assertTrue(all(client.get(f['url']).status_code == 200 for f in files))
 
 
 if __name__ == '__main__':

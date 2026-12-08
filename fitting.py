@@ -396,8 +396,9 @@ def distinct_thetas(thetas, tolerance=1e-3):
 
 def regression_metrics(model, X, y):
     mean, std = model.predict(X, return_std=True)
+    coverage = None if std is None else float(np.mean(np.abs(y - mean) <= 1.96 * std)) * 100  # KRR/SVR : pas d'intervalle
     return dict(rmse=float(np.sqrt(mean_squared_error(y, mean))), mae=float(mean_absolute_error(y, mean)),
-                coverage=float(np.mean(np.abs(y - mean) <= 1.96 * std)) * 100, count=int(len(y))), mean, std
+                coverage=coverage, count=int(len(y))), mean, std
 
 
 def classification_metrics(model, X, y):

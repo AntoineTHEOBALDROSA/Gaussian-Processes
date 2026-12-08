@@ -1,8 +1,10 @@
-"""Études mixtes : même partition par configurations, un GP par sortie.
+"""Études mixtes : même partition par configurations, un modèle par sortie.
 
 Déroulé pour chaque sortie :
-1. validation croisée de chaque noyau sur les 80 % d'apprentissage, en parallèle ;
-2. ajustement du noyau retenu sur ces 80 %, démarré depuis les hyperparamètres
+1. validation croisée de chaque modèle candidat sélectionné (noyaux GP, KRR,
+   SVR) sur les 80 % d'apprentissage, en parallèle ; le meilleur score est retenu,
+   quelle que soit sa famille (KRR/SVR : régression seulement, sans incertitude) ;
+2. ajustement du modèle retenu sur ces 80 %, démarré depuis les hyperparamètres
    trouvés dans les plis (au lieu de départs aléatoires) ;
 3. évaluation honnête sur les 20 % de test réservés et courbe d'apprentissage ;
 4. réentraînement du modèle livré sur 100 % des points, démarré à chaud.
@@ -15,7 +17,8 @@ import pandas as pd
 from sklearn.metrics import mean_absolute_error, mean_squared_error, accuracy_score, f1_score, log_loss, confusion_matrix
 from sklearn.model_selection import KFold, train_test_split
 from models import noyaux_candidats, search_options, bound_diagnostics
-from baselines import run_baselines
+from baselines import run_baselines, point_model, refit_point_model, point_details, curve_task as point_curve_task
+from templates import normalize_templates, family
 from typed_models import InputEncoder, ModelBundle, category, infer_type, numeric_column
 from fitting import (run_tasks, call, cv_task, curve_task, fit_model, worker_count, cuda_helpers, log_likelihood,
                      theta_from_kernels, distinct_thetas, warm_kernel, search_limit, SEARCH_POINTS)
@@ -105,6 +108,13 @@ def describe_inputs(raw, schema):
     return ranges, baseline
 
 
+def interval(mean, std):
+    """Bornes à 95 % ; None pour un modèle sans incertitude (KRR, SVR)."""
+    if std is None:
+        return None, None
+    return (mean-1.96*std).tolist(), (mean+1.96*std).tolist()
+
+
 def slice_plots(model, encoder, ranges, baseline, raw, y, categorical):
     plots = []
     for j, r in enumerate(ranges):
@@ -116,13 +126,16 @@ def slice_plots(model, encoder, ranges, baseline, raw, y, categorical):
             plot.update(classes=model.classes, probabilities=model.predict_proba(encoded).tolist())
         else:
             mean, std = model.predict(encoded, return_std=True)
-            plot.update(mean=mean.tolist(), lower=(mean-1.96*std).tolist(), upper=(mean+1.96*std).tolist())
+            lower, upper = interval(mean, std)
+            plot.update(mean=mean.tolist(), lower=lower, upper=upper)
         plots.append(plot)
     return plots
 
 
 def output_details(model, encoder, categorical):
     """Noyau optimisé et diagnostics de bornes du modèle livré."""
+    if getattr(model, 'uncertainty', True) is False:  # KRR/SVR
+        return point_details(model, encoder.names)
     if categorical:
         return dict(optimized_kernel=' ; '.join(str(b['kernel']) for b in model.binaries), bound_diagnostics=[],
                     kernel_variants=[dict(label=model.classes[1] if len(model.binaries) == 1 else model.classes[j],
@@ -148,8 +161,10 @@ def run_study(frame, options, progress):
     encoder = InputEncoder(schema).fit(raw[train])
     train_X, test_X = encoder.transform(raw[train]), encoder.transform(raw[test], allow_unknown=True)
     cv_restarts = 0 if quality == 'quick' else 2
+    templates = normalize_templates(options, types)
     search, bounds = search_options(options)
-    names = list(noyaux_candidats(1, search == 'extended', bounds))
+    names = [n for n in templates if family(n) == 'GP']  # noyaux GP candidats
+    point_names = [n for n in templates if family(n) != 'GP']  # KRR / SVR candidates
     # Lignes d'apprentissage vues par la validation croisée (toutes, sauf gros jeu).
     search_rows = np.unique(np.concatenate([np.concatenate(p) for p in partitions]))
     large = len(search_rows) < len(train)
@@ -173,7 +188,7 @@ def run_study(frame, options, progress):
                 tasks.append((cat[t], kernel_template(xf.shape[1], name, cat[t], search, bounds), xf, ys[t][fit],
                               xv, ys[t][valid], classes[t], cv_restarts, device))
     cv_points = max(len(p[0]) for p in partitions)
-    workers = worker_count(device, len(tasks), cv_points)
+    workers = worker_count(device, max(1, len(tasks)), cv_points)
     if device == 'cuda':
         helpers = cuda_helpers(len(tasks), cv_points)
         workers = 1 + helpers
@@ -182,8 +197,8 @@ def run_study(frame, options, progress):
         where = f'{workers} processus'
     progress(1, 'Validation croisée', f'{len(tasks)} ajustements (sortie × noyau × pli) répartis sur {where}'
              + (f' · sous-échantillon de {len(search_rows)} points' if large else ''))
-    cv = run_tasks(cv_task, tasks, device, lambda n: progress(int(1+69*n/len(tasks)), 'Validation croisée',
-                   f'{n}/{len(tasks)} ajustements terminés · {where}'), cv_points)
+    cv = run_tasks(cv_task, tasks, device, lambda n: progress(int(1+59*n/len(tasks)), 'Validation croisée',
+                   f'{n}/{len(tasks)} ajustements terminés · {where}'), cv_points) if tasks else []
     rankings, winners = {}, {}
     for t in targets:
         ranking = []
@@ -191,20 +206,41 @@ def run_study(frame, options, progress):
             rows = [cv[i] for i, k in enumerate(keys) if k[0] == t and k[1] == name]
             scores = [r['score'] for r in rows]
             alerts = [m for r in rows for m in r['messages']]
-            row = dict(name=name, score=float(np.mean(scores)), std=float(np.std(scores)),
+            row = dict(name=name, family='GP', score=float(np.mean(scores)), std=float(np.std(scores)),
                        seconds=float(sum(r['seconds'] for r in rows)), warnings=len(alerts))
             if not cat[t]:
                 row['rmse'] = row['score']
             ranking.append(row)
             messages.extend(alerts)
-        ranking.sort(key=lambda row: row['score'])
-        rankings[t], winners[t] = ranking, ranking[0]['name']
+        rankings[t] = ranking
+
+    # KRR / SVR candidates : mêmes plis, même test réservé ; classées avec les noyaux GP.
+    baselines, hyper = {}, {}
+    numeric = [t for t in targets if not cat[t]]
+    if numeric and point_names:
+        positions = [(np.searchsorted(train, fit), np.searchsorted(train, valid)) for fit, valid in partitions]
+        progress(60, 'KRR et SVR', 'Apprentissage des hyperparamètres dans chaque pli')
+        try:
+            baselines, hyper = run_baselines(train_X, {t: ys[t][train] for t in numeric}, test_X, {t: ys[t][test] for t in numeric},
+                                             positions, in_search, encoder.names,
+                                             lambda detail: progress(65, 'KRR et SVR', detail), point_names)
+        except Exception as exc:
+            if not names:  # aucun autre candidat : l'étude ne peut pas continuer
+                raise
+            messages.append(f'Candidats KRR/SVR indisponibles : {exc}')
+    for t in targets:
+        rankings[t] = sorted(rankings[t] + baselines.get(t, []), key=lambda row: row['score'])
+        if not rankings[t]:
+            raise ValueError(f'Aucun modèle candidat applicable à la sortie {t}.')
+        winners[t] = rankings[t][0]['name']
+    gp_targets = [t for t in targets if family(winners[t]) == 'GP']
+    point_targets = [t for t in targets if t not in gp_targets]
 
     # 2. Ajustement sur les 80 % (ou sur le sous-échantillon d'un gros jeu),
     #    démarré depuis les hyperparamètres de chaque pli.
     search_X = train_X[in_search]
     final_keys, final_tasks = [], []
-    for t in targets:
+    for t in gp_targets:
         template = kernel_template(train_X.shape[1], winners[t], cat[t], search, bounds)
         starts = distinct_thetas([theta_from_kernels(template, cv[i]['kernels'])
                                   for i, k in enumerate(keys) if k[0] == t and k[1] == winners[t]])
@@ -216,34 +252,23 @@ def run_study(frame, options, progress):
             final_keys.append(t)
             final_tasks.append((cat[t], template, search_X, ys[t][train][in_search], final_restarts(quality), device))
     fitted = run_tasks(fit_model, final_tasks, device, lambda n: progress(int(70+10*n/len(final_tasks)),
-                       'Ajustement du noyau retenu', f'Départs depuis les plis : {n}/{len(final_tasks)}'), len(search_X))
+                       'Ajustement du noyau retenu', f'Départs depuis les plis : {n}/{len(final_tasks)}'), len(search_X)) if final_tasks else []
     train_models = {}
-    for t in targets:
+    for t in point_targets:  # KRR/SVR : hyperparamètres appris, ajustement sur les 80 %
+        train_models[t] = point_model(winners[t], hyper[t][winners[t]], train_X, ys[t][train])
+    for t in gp_targets:
         candidates = [f for f, key in zip(fitted, final_keys) if key == t]
         for _, alerts, _ in candidates:
             messages.extend(alerts)
         train_models[t] = max(candidates, key=lambda f: log_likelihood(f[0]))[0]
-    if large:
+    if large and gp_targets:
         # Mêmes hyperparamètres, posterior calculé sur tous les points d'apprentissage.
         tasks = [(cat[t], warm_kernel(kernel_template(train_X.shape[1], winners[t], cat[t], search, bounds), train_models[t], 0)[0],
-                  train_X, ys[t][train], None, device) for t in targets]
+                  train_X, ys[t][train], None, device) for t in gp_targets]
         progress(78, 'Ajustement du noyau retenu', f'Modèle évalué : {len(train)} points d’apprentissage, hyperparamètres fixés')
         refit = run_tasks(fit_model, tasks, device, None, len(train))
-        for t, (model, alerts, _) in zip(targets, refit):
+        for t, (model, alerts, _) in zip(gp_targets, refit):
             train_models[t] = model; messages.extend(alerts)
-
-    # Modèles de comparaison (KRR, SVR) : mêmes plis, même test réservé.
-    baselines = {}
-    numeric = [t for t in targets if not cat[t]]
-    if numeric:
-        positions = [(np.searchsorted(train, fit), np.searchsorted(train, valid)) for fit, valid in partitions]
-        progress(79, 'Modèles de comparaison', 'KRR et SVR : apprentissage des hyperparamètres dans chaque pli')
-        try:
-            baselines = run_baselines(train_X, {t: ys[t][train] for t in numeric}, test_X, {t: ys[t][test] for t in numeric},
-                                      positions, in_search, encoder.names,
-                                      lambda detail: progress(79, 'Modèles de comparaison', 'KRR et SVR · ' + detail))
-        except Exception as exc:  # une référence ne doit jamais bloquer l'étude
-            messages.append(f'Modèles de comparaison KRR/SVR indisponibles : {exc}')
 
     # 3. Courbe d'apprentissage (lot parallèle), puis 4. réentraînement sur 100 %.
     #    Le modèle final, le plus gros ajustement, passe à part : seul, il dispose
@@ -255,12 +280,19 @@ def run_study(frame, options, progress):
     repeats = 2 if quality == 'quick' else 3
     batch, batch_keys, final_tasks = [], [], []
     for t in targets:
+        y_train = ys[t][train]
+        if t in point_targets:
+            for size in sizes[:-1]:
+                for _ in range(repeats):
+                    ids = rng.choice(len(train), size, replace=False)
+                    batch.append((point_curve_task, winners[t], hyper[t][winners[t]], train_X[ids], y_train[ids], test_X, ys[t][test]))
+                    batch_keys.append(('curve', t, size))
+            continue
         template = kernel_template(all_X.shape[1], winners[t], cat[t], search, bounds)
         kernel, restarts = warm_kernel(template, train_models[t], final_restarts(quality))
         final_tasks.append((cat[t], kernel, all_X, ys[t], fixed if fixed is None else restarts, device))
         curve_template = kernel_template(train_X.shape[1], winners[t], cat[t], search, bounds)
         curve_kernel, _ = warm_kernel(curve_template, train_models[t], 0)
-        y_train = ys[t][train]
         for size in sizes[:-1]:
             for _ in range(repeats):
                 for _attempt in range(20):
@@ -275,18 +307,22 @@ def run_study(frame, options, progress):
                      f'{n}/{len(batch)} ajustements sur des sous-échantillons'), len(train) if large else None)
     progress(90, 'Modèle final', f'Réentraînement sur 100 % des points ({len(raw)})')
     final_models = {}
-    for t, (model, alerts, _) in zip(targets, run_tasks(fit_model, final_tasks, device, lambda n: progress(
-            int(90+5*n/len(final_tasks)), 'Modèle final', f'{n}/{len(final_tasks)} sortie(s) réentraînée(s) sur 100 % des points'), len(raw))):
+    finals = run_tasks(fit_model, final_tasks, device, lambda n: progress(
+        int(90+5*n/len(final_tasks)), 'Modèle final', f'{n}/{len(final_tasks)} sortie(s) réentraînée(s) sur 100 % des points'), len(raw)) if final_tasks else []
+    for t, (model, alerts, _) in zip(gp_targets, finals):
         final_models[t] = model
         messages.extend(alerts)
+    for t in point_targets:  # mêmes hyperparamètres, ajustement sur tous les points
+        final_models[t] = refit_point_model(train_models[t], all_X, ys[t], all_encoder.names)
 
     progress(96, 'Préparation des graphiques', 'Prédictions, coupes et intervalles prédictifs')
     ranges, baseline = describe_inputs(raw, all_encoder.schema)
     outputs = []
     for t in targets:
         categorical, model, y = cat[t], train_models[t], ys[t]
-        output = dict(target=t, type=types[t], kernel=winners[t], ranking=rankings[t],
-                      score_name='Log-loss' if categorical else 'RMSE', device='cpu' if categorical else device)
+        output = dict(target=t, type=types[t], kernel=winners[t], family=family(winners[t]), uncertainty=t in gp_targets,
+                      ranking=rankings[t], score_name='Log-loss' if categorical else 'RMSE',
+                      device='cpu' if categorical or t in point_targets else device)
         if categorical:
             probabilities = model.predict_proba(test_X)
             prediction = np.asarray(model.classes)[probabilities.argmax(axis=1)]
@@ -298,9 +334,10 @@ def run_study(frame, options, progress):
             final_value = 1-output['metrics']['accuracy']/100
         else:
             prediction, sd = model.predict(test_X, return_std=True)
+            coverage = None if sd is None else float(np.mean(np.abs(y[test]-prediction) <= 1.96*sd))*100
             output.update(metrics=dict(mae=float(mean_absolute_error(y[test], prediction)),
-                rmse=float(np.sqrt(mean_squared_error(y[test], prediction))), coverage=float(np.mean(np.abs(y[test]-prediction) <= 1.96*sd))*100),
-                parity=dict(actual=y[test].tolist(), predicted=prediction.tolist(), std=sd.tolist()))
+                rmse=float(np.sqrt(mean_squared_error(y[test], prediction))), coverage=coverage),
+                parity=dict(actual=y[test].tolist(), predicted=prediction.tolist(), std=None if sd is None else sd.tolist()))
             final_value = output['metrics']['rmse']
         points = []
         for size in sizes[:-1]:
@@ -325,8 +362,10 @@ def run_study(frame, options, progress):
         exported[name+' réel'] = selected.iloc[test][name].to_numpy()
         if prediction['type'] == 'numeric':
             mean, std = prediction['mean'], prediction['std']
-            exported[name+' prédit'] = mean; exported[name+' sigma'] = std
-            exported[name+' IC95 bas'] = mean-1.96*std; exported[name+' IC95 haut'] = mean+1.96*std
+            exported[name+' prédit'] = mean
+            if std is not None:  # KRR/SVR : pas d'intervalle
+                exported[name+' sigma'] = std
+                exported[name+' IC95 bas'] = mean-1.96*std; exported[name+' IC95 haut'] = mean+1.96*std
         else:
             exported[name+' prédit'] = prediction['labels']
             for j, label in enumerate(prediction['classes']):
@@ -337,7 +376,7 @@ def run_study(frame, options, progress):
         messages.append('Modalités absentes de l’apprentissage dans le test : '+', '.join(unknown)+'. Elles sont encodées par un vecteur nul pour cette évaluation.')
     bundle = ModelBundle(all_encoder, {t: dict(type=types[t], model=final_models[t]) for t in targets})
     result = dict(**outputs[0], targets=targets, outputs=outputs, features=features, input_schema=all_encoder.schema,
-        column_types=types, input_ranges=ranges, quality=quality, kernel_search=search, length_bounds=list(bounds['length']),
+        column_types=types, input_ranges=ranges, quality=quality, kernel_search=search, templates=templates, length_bounds=list(bounds['length']),
         kernel_bounds={k: list(v) for k, v in bounds.items()},
         data=dict(x=raw.tolist(), y=selected[targets[0]].tolist(), y_by_target={n: selected[n].tolist() for n in targets},
                   train=train.tolist(), test=test.tolist(), added=[]),
