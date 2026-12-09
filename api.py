@@ -15,7 +15,6 @@ from werkzeug.exceptions import HTTPException
 from analysis import prepare_data, run_analysis
 from model_io import open_model
 import onnx_io
-from pdf_export import make_pdf
 from models import search_options
 from excel_prediction import describe_workbook, inspect_sheet, predict_workbook
 from acquisition import suggestions
@@ -30,7 +29,7 @@ from templates import normalize_templates
 from comparison import compare_models
 
 MAX_ROWS = MAX_POINTS
-LARGE_UPLOADS = ('/api/models/open', '/api/export/pdf', '/ui/open-model')
+LARGE_UPLOADS = ('/api/models/open', '/ui/open-model')
 # Mémoire gardée pour les modèles des analyses précédentes (factorisations n × n).
 MODEL_MEMORY = 4 * 1024**3
 
@@ -109,7 +108,7 @@ class Conflict(ValueError):
 
 def register_api(app):
     """Routes JSON et fonctions du serveur ; renvoie ces fonctions (core), utilisées aussi par l'interface web."""
-    datasets, jobs, workbooks, designs = OrderedDict(), OrderedDict(), OrderedDict(), OrderedDict()
+    datasets, jobs, workbooks = OrderedDict(), OrderedDict(), OrderedDict()
     lock = threading.RLock()
     executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='gp-analysis')
     capability_cache = None
@@ -156,10 +155,6 @@ def register_api(app):
             capability_cache = (time.monotonic(),gpu_capabilities())
         return dict(**capability_cache[1], search_points=SEARCH_POINTS, min_search_points=MIN_SEARCH_POINTS, max_points=MAX_POINTS)
 
-    @app.get('/api/capabilities')
-    def capabilities():
-        return jsonify(capability_data(request.args.get('refresh')=='1'))
-
     def remember_dataset(dataset_id, frame, metadata):
         with lock:
             datasets[dataset_id] = (frame, metadata)
@@ -205,13 +200,6 @@ def register_api(app):
         if uploaded is None or not uploaded.filename:
             raise ValueError('Choisissez un fichier à importer.')
         return add_dataset(uploaded.read(), uploaded.filename)
-
-    @app.post('/api/example')
-    def example():
-        path = Path(__file__).resolve().parent.parent / 'data.xlsx'
-        if not path.is_file():
-            raise ValueError('Le fichier data.xlsx du projet est absent. Importez votre propre fichier.')
-        return add_dataset(path.read_bytes(), path.name)
 
     @app.get('/api/datasets/<dataset_id>')
     def dataset(dataset_id):
@@ -569,11 +557,6 @@ def register_api(app):
             executor.submit(update_worker, new_id, parent, dataset_frame, new_frame, filename)
         return new_id
 
-    @app.post('/api/export/pdf')
-    def export_pdf():
-        return Response(make_pdf(request.get_json(silent=True)), mimetype='application/pdf',
-                        headers={'Content-Disposition': 'attachment; filename=graphiques.pdf'})
-
     def trained_job(job_id):
         with lock:
             entry = jobs.get(job_id)
@@ -668,10 +651,7 @@ def register_api(app):
         design['targets']=payload.get('targets',[])
         if not isinstance(design['targets'],list) or any(not isinstance(n,str) or n not in frame.columns or n in features for n in design['targets']):
             raise ValueError('Les sorties du plan doivent être des colonnes distinctes des entrées.')
-        design_id=uuid.uuid4().hex; design['id']=design_id
         with lock:
-            designs[design_id]=dict(dataset=metadata,options=payload,result=None,design=design)
-            while len(designs)>10: designs.popitem(last=False)
             model_job=jobs.get(payload.get('job_id')) if isinstance(payload.get('job_id'),str) else None
             if model_job is not None and model_job['status']=='done' and model_job['result']['features']==features:
                 model_job['design']=design
@@ -681,13 +661,6 @@ def register_api(app):
     def report(job_id):
         from report_export import make_report
         return Response(make_report(trained_job(job_id)),mimetype='application/pdf',headers={'Content-Disposition':'attachment; filename=rapport-complet.pdf'})
-
-    @app.get('/api/designs/<design_id>/report.pdf')
-    def design_report(design_id):
-        from report_export import make_report
-        with lock: entry=designs.get(design_id)
-        if entry is None: raise ValueError('Générez le plan avant de télécharger le rapport.')
-        return Response(make_report(entry),mimetype='application/pdf',headers={'Content-Disposition':'attachment; filename=plan-complet.pdf'})
 
     # Toutes les fonctions ci-dessus restent accessibles (interface web, scripts, tests).
     core = SimpleNamespace(**{name: value for name, value in locals().items() if not name.startswith('_')})

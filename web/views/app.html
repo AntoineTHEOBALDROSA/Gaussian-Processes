@@ -3,37 +3,34 @@
 {% include 'library.html' %}
 <main>
   <div class="page-heading"><h1>PSC <span class="brand-separator">—</span> Dassault Aviation</h1><a class="help-link" href="/static/fonctionnement.html" target="_blank" rel="noopener" aria-label="Comment ça fonctionne ? (nouvel onglet)"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor"/><path d="M8 7.5a2 2 0 1 1 3 1.7c-.9.5-1 1-1 1.8" stroke="currentColor" stroke-linecap="round"/><circle cx="10" cy="14" r=".8" fill="currentColor"/></svg>Comment ça fonctionne ?<span aria-hidden="true">↗</span></a></div>
-  <nav class="workflow-nav{% if trained %} model-navigation{% endif %}" aria-label="{{ 'Vues du modèle' if trained else 'Étapes de l’analyse' }}">
+  {% if mode == 'model' %}
+  <nav class="workflow-nav model-navigation" aria-label="Vues du modèle">
     <ol class="steps">
-      {% for st in steps %}<li id="step{{ st.number }}" class="{{ 'active' if st.active }}{{ ' done' if st.done }}"{% if st.hidden %} hidden{% endif %}><button type="button" aria-controls="{{ st.controls }}"{% if trained %} aria-pressed="{{ 'true' if st.active else 'false' }}"{% elif st.active %} aria-current="step"{% endif %}{% if st.disabled %} disabled{% endif %}{% if busy %} title="Attendez la fin de l’opération en cours."{% endif %} data-on:click="@post('/ui/step/{{ st.number }}')"><span{% if trained %} hidden{% endif %}>{{ st.number }}</span>{{ st.label }}</button></li>
+      {% for st in steps %}<li id="step{{ st.number }}"{% if st.active %} class="active"{% endif %}><button type="button" aria-controls="{{ st.controls }}" aria-pressed="{{ 'true' if st.active else 'false' }}"{% if st.disabled %} disabled{% endif %}{% if busy %} title="Attendez la fin de l’opération en cours."{% endif %} data-on:click="@post('/ui/step/{{ st.number }}')">{{ st.label }}</button></li>
       {% endfor %}
     </ol>
     <div class="model-actions">
-      <button id="open-model" class="secondary-button" type="button"{% if busy %} disabled{% endif %} data-on:click="document.getElementById('model-input').click()">Ouvrir un modèle</button>
-      <form id="model-form" enctype="multipart/form-data" hidden><input id="model-input" name="file" type="file" accept=".zst,.onnx,.gpmodel" aria-label="Choisir un modèle sauvegardé" data-on:change="@post('/ui/open-model', {contentType: 'form'})"></form>
       {% if result %}
       <button id="add-results" class="secondary-button" type="button"{% if busy %} disabled{% endif %} title="Importer de nouveaux calculs (mêmes colonnes) et mettre le modèle à jour" data-on:click="document.getElementById('add-results-input').click()">Ajouter des résultats</button>
       <form id="add-results-form" enctype="multipart/form-data" hidden><input id="add-results-input" name="file" type="file" accept=".csv,.xlsx" aria-label="Choisir un fichier de nouveaux résultats" data-on:change="@post('/ui/add-results', {contentType: 'form'})"></form>
       <button id="save-model" class="secondary-button" type="button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/save')">Sauvegarder le modèle</button>
       {% endif %}
-      {% if result or design_id %}
-      <a id="report-pdf" class="secondary-button" href="{{ '/api/jobs/' ~ job_id ~ '/report.pdf' if result else '/api/designs/' ~ design_id ~ '/report.pdf' }}" download="{{ report_name }}">Exporter le rapport complet (PDF)</a>
+      {% if result %}
+      <a id="report-pdf" class="secondary-button" href="/api/jobs/{{ job_id }}/report.pdf" download="{{ report_name }}">Exporter le rapport complet (PDF)</a>
       {% endif %}
-      {% if trained %}
-      <button id="new-model" class="secondary-button" type="button"{% if busy %} disabled{% endif %} data-on:click="{{ "confirm('Pensez à sauvegarder le modèle (« Sauvegarder le modèle ») avant de continuer : sans sauvegarde, il faudra refaire le calcul.\\n\\nCommencer un nouveau modèle ?') && " if result }}@post('/ui/clear')">Nouveau modèle</button>
-      {% endif %}
+      <button id="close-selection" class="secondary-button" type="button"{% if busy %} disabled{% endif %} title="Fermer et revenir à l’accueil ; le modèle reste dans la bibliothèque" data-on:click="@post('/ui/clear')">Fermer</button>
     </div>
   </nav>
+  {% endif %}
   {% if s.transfer %}<p id="transfer-status" class="transfer-status" role="status" aria-live="polite">{{ s.transfer }}</p>{% endif %}
   {% if s.error %}<div id="error" class="error" role="alert">{{ s.error }}</div>{% endif %}
   <div class="downloads" hidden>{% for url, name, token in downloads %}<a id="download-{{ token }}" href="{{ url }}" download="{{ name }}" data-init="el.click(); el.remove() /* {{ token }} */"></a>{% endfor %}</div>
-  <div class="workspace{% if step >= 3 %} results-mode{% endif %}">
-    {% if step < 3 %}{% include 'inputs.html' %}{% endif %}
+  {% if mode == 'welcome' %}{% include 'welcome.html' %}{% else %}
+  <div class="workspace{% if not (step == 2 and dataset) %} results-mode{% endif %}">
+    {% if step == 2 and dataset %}{% include 'inputs.html' %}{% endif %}
     <section class="panel results-panel" aria-label="{{ {5: 'Prédire', 4: 'Plan d’expériences', 3: 'Espace de résultats'}.get(step, 'Exploration des données') }}">
-      <div class="results-heading"><div class="section-heading"><span id="panel-number" class="section-number">{{ '%02d' % step }}</span><h2 id="panel-title">{{ panel_title }}</h2></div><span id="result-state" class="status-tag">{{ status }}</span></div>
-      {% if view == 'empty' %}
-      <div id="empty" class="empty-state"><div class="empty-chart" aria-hidden="true"><svg viewBox="0 0 220 130" fill="none"><path d="M20 10v100h180M20 77h180M20 44h180" stroke="#dce3ed"/><path d="M25 94C54 91 56 42 93 54S144 80 194 23" stroke="#a9bdda" stroke-width="2" stroke-dasharray="5 5"/><circle cx="43" cy="88" r="4" fill="#648ac2"/><circle cx="73" cy="58" r="4" fill="#648ac2"/><circle cx="108" cy="63" r="4" fill="#648ac2"/><circle cx="150" cy="59" r="4" fill="#648ac2"/><circle cx="183" cy="35" r="4" fill="#648ac2"/></svg></div><h3>Vos résultats prennent place ici.</h3><p>Ajoutez un fichier pour préparer votre analyse.<br>Les graphiques s’afficheront dès le calcul terminé.</p><div class="empty-tags"><span>Prédictions</span><span>Intervalles à 95 %</span><span>Comparaison des noyaux</span></div></div>
-      {% elif view == 'preview' %}{% include 'preview.html' %}
+      <div class="results-heading"><div class="section-heading"><h2 id="panel-title">{{ panel_title }}</h2></div><span id="result-state" class="status-tag">{{ status }}</span></div>
+      {% if view == 'preview' %}{% include 'preview.html' %}
       {% elif view == 'progress' %}{% include 'progress.html' %}
       {% elif view == 'results' %}{% include 'results.html' %}
       {% elif view == 'predictions' %}{% include 'predictions.html' %}
@@ -41,6 +38,7 @@
       {% endif %}
     </section>
   </div>
+  {% endif %}
 </main>
 {% if compare %}{% include 'compare.html' %}{% endif %}
 </div>

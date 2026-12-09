@@ -1,5 +1,4 @@
 import os, tempfile; os.environ.setdefault('GP_LIBRARY', tempfile.mkdtemp(prefix='gp-library-test-'))  # jamais la vraie bibliothèque
-import base64
 import io
 import json
 import time
@@ -9,7 +8,6 @@ from unittest.mock import patch
 import numpy as np
 import pandas as pd
 from flask import Flask
-from PIL import Image
 from api import register_api, describe
 from analysis import run_analysis
 from models import GPRWrapper, noyaux_candidats
@@ -142,23 +140,6 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(self.client.get('/api/jobs/missing/models').status_code, 404)
         self.assertEqual(self.client.get('/api/jobs/'+self.job_id+'/models/5').status_code, 404)
         self.assertEqual(new_client().post('/api/models/open', data={'file':(io.BytesIO(self.archive),'model.pkl')}).status_code, 400)
-
-    def test_pdf_contains_multiple_landscape_pages_and_rejects_bad_images(self):
-        buffer = io.BytesIO()
-        Image.new('RGB', (1200, 700), '#316bd1').save(buffer, format='PNG')
-        image = 'data:image/png;base64,'+base64.b64encode(buffer.getvalue()).decode()
-        pages = [{'title':'Valeurs réelles et prédites', 'description':'Test indépendant · F', 'image':image},
-                 {'title':'Matrice des entrées', 'description':'Moyenne et variance', 'image':image}]
-        response = self.client.post('/api/export/pdf', json={'pages':pages})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.mimetype, 'application/pdf')
-        self.assertTrue(response.data.startswith(b'%PDF-'))
-        self.assertEqual(response.data.count(b'/Type /Page\n'), 2)
-        self.assertIn(b'attachment;', response.headers['Content-Disposition'].encode())
-        for payload in ({}, {'pages':[]}, {'pages':[{'title':'Bad','image':'https://example.org'}]},
-                        {'pages':[{'title':'Bad','image':'data:image/png;base64,not-an-image'}]}):
-            self.assertEqual(self.client.post('/api/export/pdf', json=payload).status_code, 400)
-        self.assertEqual(self.client.post('/api/export/pdf', json={'pages':pages}, headers={'Origin':'https://example.org'}).status_code, 403)
 
 
 if __name__ == '__main__':

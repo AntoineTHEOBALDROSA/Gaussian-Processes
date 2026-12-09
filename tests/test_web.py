@@ -84,6 +84,9 @@ class WebInterfaceTests(unittest.TestCase):
         client = self.app.test_client()  # autre navigateur : la session de l'analyse reste intacte
         client.post('/ui/library/datasets/' + self.dataset_id() + '/open')
         client.post('/ui/input-tab/table')
+        dataset_page = client.get('/').get_data(as_text=True)
+        self.assertNotIn('Plan d’expériences', dataset_page)  # le plan appartient au modèle
+        self.assertNotIn('id="planner"', client.post('/ui/step/4').get_data(as_text=True))
         window = client.get('/ui/table?top=600').get_data(as_text=True)
         self.assertTrue(window.startswith('<tbody id="preview-body">'))
         self.assertIn('aria-rowindex="12"', window)
@@ -121,6 +124,16 @@ class WebInterfaceTests(unittest.TestCase):
         sheet = load_workbook(io.BytesIO(self.client.get(link).data)).active
         self.assertEqual(sheet.cell(1, 3).value, 'F prédit')
         self.assertIsInstance(sheet.cell(2, 3).value, float)
+
+    def test_welcome_screen_and_library_buttons(self):
+        page = self.app.test_client().get('/').get_data(as_text=True)  # rien de sélectionné
+        self.assertIn('id="welcome"', page)
+        self.assertIn('id="dropzone"', page)
+        self.assertNotIn('class="workflow-nav', page)
+        self.assertEqual(page.count('class="library-add"'), 2)
+        model = self.client.get('/').get_data(as_text=True)  # modèle sélectionné : ses vues, dont le plan
+        for label in ('Résultats', 'Prédire', 'Plan d’expériences', 'Configuration'):
+            self.assertIn(f'>{label}</button>', model)
 
     def test_errors_are_shown_in_page(self):
         response = self.post('/ui/upload', data={'file': (io.BytesIO(b'x'), 'notes.txt')}, content_type='multipart/form-data')

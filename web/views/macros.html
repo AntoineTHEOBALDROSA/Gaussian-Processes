@@ -12,7 +12,7 @@
 {% for value, label in items %}<option value="{{ value }}"{% if value == current %} selected{% endif %}>{{ label }}</option>{% endfor %}
 {%- endmacro %}
 
-{% macro table(headers, rows, selected=none) -%}
+{% macro table(headers, rows) -%}
 <table><thead><tr>{% for h in headers %}<th>{{ h }}</th>{% endfor %}</tr></thead>
 <tbody>{% for row in rows %}<tr{% if row.selected %} class="selected-kernel-row"{% endif %}>{% for value in (row.cells if row.cells is defined else row) %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>
 {%- endmacro %}

@@ -52,7 +52,7 @@ Le sélecteur **Sortie à explorer** change les métriques et les graphiques. Le
 
 Dans la vue **Prédire**, le formulaire **Prédire un nouveau point** calcule toutes les sorties simultanément, sans fit. Les catégories utilisent des listes de modalités connues. Les valeurs numériques hors plage d’apprentissage sont signalées. Les prédictions de test sont exportables en CSV.
 
-La navigation distingue **Configurer le modèle**, **Explorer les résultats** et **Prédire** et **Plan d’expériences**. **Nouveau modèle** permet de repartir sur un autre fichier. Les études restent en mémoire (10 imports et 10 analyses) jusqu’à l’arrêt du serveur. Un seul entraînement est exécuté à la fois.
+Sans sélection, la page d’accueil propose d’**importer des données** ou d’**ouvrir un modèle** ; les boutons **+** à côté de **Modèles** et **Jeux de données**, dans la bibliothèque, font de même à tout moment. Un jeu de données sélectionné affiche ses données et la configuration du modèle à entraîner. Un modèle sélectionné affiche **Résultats**, **Prédire**, **Plan d’expériences** et **Configuration** : le plan d’expériences est une propriété du modèle (plan LHS sur ses entrées, ou enrichissement par le modèle). **Fermer** revient à l’accueil ; le modèle reste dans la bibliothèque. Les études restent en mémoire (10 imports et 10 analyses) jusqu’à l’arrêt du serveur. Un seul entraînement est exécuté à la fois.
 
 ## Bibliothèque
 
@@ -64,7 +64,7 @@ Les fichiers sont dans le dossier `library/` du projet (ou celui indiqué par la
 
 ## Plan d’expériences
 
-Cette vue fonctionne **avant entraînement**, pour un plan LHS initial, et **après entraînement**, pour rechercher des configurations complémentaires.
+Cette vue appartient au modèle sélectionné (entraîné ou rouvert) : **Créer un plan LHS** répartit des points sur ses entrées, **Enrichir avec le modèle entraîné** recherche des configurations complémentaires.
 
 - Pour chaque entrée numérique : bornes, valeurs entières éventuelles, loi uniforme, normale tronquée aux bornes (moyenne/écart-type) ou log-uniforme (bornes positives).
 - Pour une catégorie : modalités autorisées et poids relatifs, normalisés automatiquement.
@@ -89,7 +89,7 @@ Les feux s’affichent aussi dans **Prédire** : vert si l’intervalle à 95 % 
 
 ## Sauvegarder, rouvrir, prédire dans Excel
 
-**Sauvegarder le modèle** télécharge un fichier `.onnx.zst` **par sortie** (`<fichier>-<sortie>.onnx.zst`) : un modèle ONNX autonome compressé en zstd. **Ouvrir un modèle** le reconstitue sur CPU sans nouvel entraînement ; il accepte aussi un `.onnx` non compressé et les anciennes sauvegardes `.gpmodel` (une ancienne sauvegarde à plusieurs sorties est découpée en autant d’entrées de bibliothèque). Maximum 100 Mo envoyés à l’ouverture.
+**Sauvegarder le modèle** télécharge un fichier `.onnx.zst` **par sortie** (`<fichier>-<sortie>.onnx.zst`) : un modèle ONNX autonome compressé en zstd. **Ouvrir un modèle** (accueil ou **+** de la bibliothèque) le reconstitue sur CPU sans nouvel entraînement ; il accepte aussi un `.onnx` non compressé et les anciennes sauvegardes `.gpmodel` (une ancienne sauvegarde à plusieurs sorties est découpée en autant d’entrées de bibliothèque). Maximum 100 Mo envoyés à l’ouverture.
 
 Utilisation hors de l’application (ONNX Runtime en Python, C++, C#, Java…) : décompresser avec zstd (`zstd -d modele.onnx.zst`, ou `zstandard` en Python), puis donner une entrée par variable, nommée comme la colonne, de forme `[N, 1]` : `double` pour une variable numérique, chaîne pour une catégorie (une modalité inconnue donne des indicatrices nulles). Le graphe applique l’encodage, la standardisation, le noyau appris et le posterior du GP (opset 17 et `ai.onnx.ml` 3).
 - Régression : `mean` (moyenne prédite) et `std` (écart-type prédictif, bruit compris, dans l’unité de la sortie). `std` demande une matrice n × n : il n’est exporté que jusqu’à 3 000 points d’apprentissage (variable `GP_ONNX_STD_POINTS`).

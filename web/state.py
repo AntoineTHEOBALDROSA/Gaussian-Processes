@@ -46,7 +46,6 @@ class Session:
     planner: dict | None = None
     excel: dict | None = None
     compare: dict | None = None
-    design_id: str | None = None
     pending: bool = False  # calcul lancé : résultats affichés dès qu'il se termine
     drafts: dict = field(default_factory=dict)  # texte des tolérances en cours de saisie
 
@@ -89,7 +88,7 @@ def templates_from_options(options):
 # ---------------------------------------------------------------- transitions
 def forget_result(s):
     s.job_id, s.trained, s.restored, s.target = None, False, False, None
-    s.prediction, s.planner, s.excel, s.design_id, s.downloads, s.pending = {}, None, None, None, [], False
+    s.prediction, s.planner, s.excel, s.downloads, s.pending = {}, None, None, [], False
 
 
 def set_dataset(s, metadata):
@@ -118,7 +117,7 @@ def configuration_changed(s):
     if s.job_id:
         forget_result(s)
         s.note, s.step = 'Configuration modifiée', 2
-    s.planner, s.design_id = None, None
+    s.planner = None
 
 
 def reset(s):

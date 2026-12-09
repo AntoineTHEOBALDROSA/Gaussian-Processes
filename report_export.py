@@ -11,9 +11,15 @@ from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Spacer, PageBreak, LongTable, TableStyle, Flowable, KeepTogether
 from reportlab.platypus.tableofcontents import TableOfContents
-from pdf_export import fonts  # Registers the bundled Vera fonts.
+from pathlib import Path
+import reportlab
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 
 BLUE='#316BD1'; INK='#243C5C'; MUTED='#657B97'
+fonts = Path(reportlab.__file__).parent / 'fonts'
+pdfmetrics.registerFont(TTFont('GPVera', str(fonts / 'Vera.ttf')))
+pdfmetrics.registerFont(TTFont('GPVeraBold', str(fonts / 'VeraBd.ttf')))
 PALETTE=['#316BD1','#39897C','#C88738','#975C9B','#C65E54','#568AAB']
 
 
@@ -129,7 +135,7 @@ def make_report(job):
         for first in range(0,len(headers),chunk):
             columns=headers[first:first+chunk];part=[row[first:first+chunk] for row in rows]
             table(['Ligne']+columns,[[i+1]+r for i,r in enumerate(part)],[42]+[(body_width-42)/len(columns)]*len(columns))
-    dataset=job['dataset'];result=job.get('result');plan=job.get('design')
+    dataset=job['dataset'];result=job['result'];plan=job.get('design')
     toc_heading=ParagraphStyle('toc-heading',fontName='GPVeraBold',fontSize=16,leading=20,textColor=colors.HexColor(INK),spaceAfter=6,keepWithNext=True)
     story.append(Paragraph('Sommaire du rapport complet',toc_heading))
     toc=TableOfContents();toc.levelStyles=[ParagraphStyle('toc0',fontName='GPVeraBold',fontSize=9.5,leading=13,textColor=colors.HexColor(INK),spaceBefore=5),
@@ -138,15 +144,14 @@ def make_report(job):
     options=job['options'];features=options['features'];targets=options.get('targets',[options.get('target')])
     story.append(paragraph('Fichier : '+dataset['filename']))
     story.append(paragraph(f"{dataset['rows']} lignes importées. {len(features)} entrées : {', '.join(features)}. Sorties : {', '.join(n for n in targets if n)}."))
-    if result:
-        story.append(paragraph(f"{result['train_count']} observations d'apprentissage, {result['test_count']} de test, {result['dropped']} lignes exclues. {result['folds']} plis. Graine de partage : {result.get('split_seed',result['seed'])}."
-                               + (f" Métriques sur le test réservé ; modèle livré réentraîné sur {result['model_count']} points." if result.get('fit_scope')=='all' else '')
-                               + (f" {len(result['data'].get('added',[]))} point(s) ajouté(s) après l'entraînement initial." if result['data'].get('added') else '')))
-        story.append(paragraph('Un modèle indépendant est appris par sortie. Les configurations identiques restent ensemble. Le test final ne participe ni au choix des noyaux ni à l’apprentissage. Les intervalles de régression sont nominaux ; les probabilités de classification sont des estimations du modèle.'))
-    schema=result.get('input_ranges') if result else plan['domain']
+    story.append(paragraph(f"{result['train_count']} observations d'apprentissage, {result['test_count']} de test, {result['dropped']} lignes exclues. {result['folds']} plis. Graine de partage : {result.get('split_seed',result['seed'])}."
+                           + (f" Métriques sur le test réservé ; modèle livré réentraîné sur {result['model_count']} points." if result.get('fit_scope')=='all' else '')
+                           + (f" {len(result['data'].get('added',[]))} point(s) ajouté(s) après l'entraînement initial." if result['data'].get('added') else '')))
+    story.append(paragraph('Un modèle indépendant est appris par sortie. Les configurations identiques restent ensemble. Le test final ne participe ni au choix des noyaux ni à l’apprentissage. Les intervalles de régression sont nominaux ; les probabilités de classification sont des estimations du modèle.'))
+    schema=result['input_ranges']
     table(['Entrée','Type','Domaine / modalités'],[[r['name'],'Catégorie' if r.get('type')=='categorical' else 'Numérique',', '.join(r.get('categories',[])) if r.get('type')=='categorical' else str(r['minimum'])+' à '+str(r['maximum'])] for r in schema])
     heading('Distribution des entrées',1)
-    raw=np.array(result['data']['x'],dtype=object) if result else np.array([[record[[c['name'] for c in dataset['columns']].index(f)] for f in features] for record in dataset['records']],dtype=object)
+    raw=np.array(result['data']['x'],dtype=object)
     for j,name in enumerate(features):
         values=[v for v in raw[:,j] if v is not None]
         numeric=schema[j].get('type','numeric')=='numeric'
@@ -172,54 +177,53 @@ def make_report(job):
                     xs.append(xv);ys.append(yv)
                 except (ValueError,TypeError):continue
             story.extend([paragraph(features[j]+' en fonction de '+features[i],'h2'),Plot([dict(x=xs,y=ys,mode='scatter')],features[i],features[j],width=body_width,height=220)])
-    if result:
-        for number,o in enumerate(result.get('outputs',[dict(result,type='numeric')]),2):
-            story.append(PageBreak());heading(f"{number}. Sortie : {o['target']}")
-            family=o.get('family','GP')
-            story.append(paragraph(f"{'Classification' if o.get('type')=='categorical' else 'Régression'} - modèle retenu {family} · {o['kernel']} - calcul d’entraînement : {o['device']}."
-                                   +('' if family=='GP' else ' Ce modèle ne fournit pas d’incertitude : pas d’intervalle ni de couverture.')))
-            labels={'rmse':'RMSE','mae':'MAE','coverage':'Couverture à 95 % (%)','accuracy':'Exactitude (%)','f1':'F1 macro','log_loss':'Log-loss'}
-            table(['Indicateur de test','Valeur'],[[labels.get(k,k),v] for k,v in o['metrics'].items() if v is not None])
-            heading('Prédictions sur le test',1)
-            parity=o['parity']
-            if o.get('type')=='categorical':
-                story.append(Plot([], 'Classe prédite','Classe réelle',width=body_width,heatmap=(o['classes'],o['confusion'])))
-                rows=[[a,p]+prob for a,p,prob in zip(parity['actual'],parity['predicted'],parity['probabilities'])]
-                wide_table(['Classe réelle','Classe prédite']+['P('+c+')' for c in o['classes']],rows)
+    for number,o in enumerate(result.get('outputs',[dict(result,type='numeric')]),2):
+        story.append(PageBreak());heading(f"{number}. Sortie : {o['target']}")
+        family=o.get('family','GP')
+        story.append(paragraph(f"{'Classification' if o.get('type')=='categorical' else 'Régression'} - modèle retenu {family} · {o['kernel']} - calcul d’entraînement : {o['device']}."
+                               +('' if family=='GP' else ' Ce modèle ne fournit pas d’incertitude : pas d’intervalle ni de couverture.')))
+        labels={'rmse':'RMSE','mae':'MAE','coverage':'Couverture à 95 % (%)','accuracy':'Exactitude (%)','f1':'F1 macro','log_loss':'Log-loss'}
+        table(['Indicateur de test','Valeur'],[[labels.get(k,k),v] for k,v in o['metrics'].items() if v is not None])
+        heading('Prédictions sur le test',1)
+        parity=o['parity']
+        if o.get('type')=='categorical':
+            story.append(Plot([], 'Classe prédite','Classe réelle',width=body_width,heatmap=(o['classes'],o['confusion'])))
+            rows=[[a,p]+prob for a,p,prob in zip(parity['actual'],parity['predicted'],parity['probabilities'])]
+            wide_table(['Classe réelle','Classe prédite']+['P('+c+')' for c in o['classes']],rows)
+        else:
+            lo=min(parity['actual']+parity['predicted']);hi=max(parity['actual']+parity['predicted'])
+            story.append(Plot([dict(x=[lo,hi],y=[lo,hi],color='#A3B1C4'),dict(x=parity['actual'],y=parity['predicted'],mode='scatter')],'Valeur réelle','Valeur prédite',width=body_width))
+            if parity.get('std') is None:
+                table(['Réel','Prédit'],[[a,m] for a,m in zip(parity['actual'],parity['predicted'])])
             else:
-                lo=min(parity['actual']+parity['predicted']);hi=max(parity['actual']+parity['predicted'])
-                story.append(Plot([dict(x=[lo,hi],y=[lo,hi],color='#A3B1C4'),dict(x=parity['actual'],y=parity['predicted'],mode='scatter')],'Valeur réelle','Valeur prédite',width=body_width))
-                if parity.get('std') is None:
-                    table(['Réel','Prédit'],[[a,m] for a,m in zip(parity['actual'],parity['predicted'])])
-                else:
-                    table(['Réel','Prédit','Sigma','IC95 bas','IC95 haut'],[[a,m,s,m-1.96*s,m+1.96*s] for a,m,s in zip(parity['actual'],parity['predicted'],parity['std'])])
-            heading('Distribution des sorties observées',1)
-            values=result['data'].get('y_by_target',{}).get(o['target'],result['data']['y'])
+                table(['Réel','Prédit','Sigma','IC95 bas','IC95 haut'],[[a,m,s,m-1.96*s,m+1.96*s] for a,m,s in zip(parity['actual'],parity['predicted'],parity['std'])])
+        heading('Distribution des sorties observées',1)
+        values=result['data'].get('y_by_target',{}).get(o['target'],result['data']['y'])
+        if o.get('type')=='categorical':
+            observed=pd.Series(values,dtype=str).value_counts();xx=observed.index.tolist();yy=observed.tolist()
+        else:
+            counts,edges=np.histogram(values,bins=12);xx=((edges[:-1]+edges[1:])/2).tolist();yy=counts.tolist()
+        story.append(Plot([dict(x=xx,y=yy,mode='bar')],o['target'],'Effectif',width=body_width,height=220))
+        heading('Coupes 1D',1)
+        story.append(paragraph('Les autres entrées sont fixées à leur médiane ou leur modalité la plus fréquente dans l’apprentissage. Les observations projetées ne correspondent pas nécessairement à ces valeurs fixes.'))
+        for slice in o['slices']:
+            story.append(paragraph(slice['name'],'h2'))
             if o.get('type')=='categorical':
-                observed=pd.Series(values,dtype=str).value_counts();xx=observed.index.tolist();yy=observed.tolist()
+                traces=[dict(x=slice['x'],y=[p[j] for p in slice['probabilities']],color=PALETTE[j%len(PALETTE)]) for j in range(len(o['classes']))]
+                story.append(paragraph('Courbes (dans cet ordre) : '+', '.join(o['classes'])))
             else:
-                counts,edges=np.histogram(values,bins=12);xx=((edges[:-1]+edges[1:])/2).tolist();yy=counts.tolist()
-            story.append(Plot([dict(x=xx,y=yy,mode='bar')],o['target'],'Effectif',width=body_width,height=220))
-            heading('Coupes 1D',1)
-            story.append(paragraph('Les autres entrées sont fixées à leur médiane ou leur modalité la plus fréquente dans l’apprentissage. Les observations projetées ne correspondent pas nécessairement à ces valeurs fixes.'))
-            for slice in o['slices']:
-                story.append(paragraph(slice['name'],'h2'))
-                if o.get('type')=='categorical':
-                    traces=[dict(x=slice['x'],y=[p[j] for p in slice['probabilities']],color=PALETTE[j%len(PALETTE)]) for j in range(len(o['classes']))]
-                    story.append(paragraph('Courbes (dans cet ordre) : '+', '.join(o['classes'])))
-                else:
-                    traces=[dict(x=slice['train_x'],y=slice['train_y'],mode='scatter',color='#A3B1C4'),dict(x=slice['x'],y=slice['mean'],lower=slice['lower'],upper=slice['upper'],color=BLUE)]
-                story.append(Plot(traces,slice['name'],'Probabilité' if o.get('type')=='categorical' else o['target'],width=body_width))
-            heading('Comparaison des modèles candidats et paramètres',1)
-            table(['Modèle',o.get('score_name','RMSE')+' CV','Écart-type','Durée (s)','Alertes'],[[r.get('family','GP')+' · '+r['name'],r.get('score',r.get('rmse')),r['std'],r['seconds'],r.get('warnings',0)] for r in o['ranking']])
-            if o.get('baselines'):
-                story.append(paragraph('KRR et SVR à noyaux ARD (une longueur par entrée encodée), sur les mêmes plis et le même test réservé. Le meilleur score de validation croisée est livré, quelle que soit la famille.'))
-                gp=next((r for r in o['ranking'] if r.get('family','GP')=='GP'),None)
-                rows=[['GP · '+gp['name'],gp.get('score',gp.get('rmse')),gp['std'],o['metrics']['rmse'],o['metrics']['mae']]] if gp and family=='GP' and gp['name']==o['kernel'] else []
-                table(['Modèle','RMSE CV','Écart-type','RMSE test','MAE test'],rows+[[b['name'],b['score'],b['std'],b['rmse'],b['mae']] for b in o['baselines']])
-            story.append(paragraph(o['optimized_kernel']))
-            if o.get('bound_diagnostics'):
-                table(['Paramètre','Valeur','Minimum','Maximum','Position'],[[r['name'],r['value'],r['lower'],r['upper'],r['hit'] or 'Dans les bornes'] for r in o['bound_diagnostics']])
+                traces=[dict(x=slice['train_x'],y=slice['train_y'],mode='scatter',color='#A3B1C4'),dict(x=slice['x'],y=slice['mean'],lower=slice['lower'],upper=slice['upper'],color=BLUE)]
+            story.append(Plot(traces,slice['name'],'Probabilité' if o.get('type')=='categorical' else o['target'],width=body_width))
+        heading('Comparaison des modèles candidats et paramètres',1)
+        table(['Modèle',o.get('score_name','RMSE')+' CV','Écart-type','Durée (s)','Alertes'],[[r.get('family','GP')+' · '+r['name'],r.get('score',r.get('rmse')),r['std'],r['seconds'],r.get('warnings',0)] for r in o['ranking']])
+        if o.get('baselines'):
+            story.append(paragraph('KRR et SVR à noyaux ARD (une longueur par entrée encodée), sur les mêmes plis et le même test réservé. Le meilleur score de validation croisée est livré, quelle que soit la famille.'))
+            gp=next((r for r in o['ranking'] if r.get('family','GP')=='GP'),None)
+            rows=[['GP · '+gp['name'],gp.get('score',gp.get('rmse')),gp['std'],o['metrics']['rmse'],o['metrics']['mae']]] if gp and family=='GP' and gp['name']==o['kernel'] else []
+            table(['Modèle','RMSE CV','Écart-type','RMSE test','MAE test'],rows+[[b['name'],b['score'],b['std'],b['rmse'],b['mae']] for b in o['baselines']])
+        story.append(paragraph(o['optimized_kernel']))
+        if o.get('bound_diagnostics'):
+            table(['Paramètre','Valeur','Minimum','Maximum','Position'],[[r['name'],r['value'],r['lower'],r['upper'],r['hit'] or 'Dans les bornes'] for r in o['bound_diagnostics']])
     if plan:
         story.append(PageBreak());heading('Plan d’expériences')
         story.append(paragraph(plan.get('method','Plan LHS avec lois marginales et contraintes.')))
@@ -244,7 +248,7 @@ def make_report(job):
                     p=row['predictions'][target]
                     rows.append([p.get('mean',p.get('label')),p.get('std'),p.get('latent_std'),', '.join(f'{c}: {v:.5g}' for c,v in p.get('probabilities',{}).items())])
                 story.append(paragraph(target,'h2'));table(['Prédiction','Sigma prédictif','Sigma de fonction','Probabilités'],rows)
-    if result and result.get('warnings'):
+    if result.get('warnings'):
         story.append(PageBreak());heading('Diagnostics de l’entraînement')
         for message in result['warnings']:story.append(paragraph(message))
     story.append(PageBreak());heading('Annexe : toutes les données importées')

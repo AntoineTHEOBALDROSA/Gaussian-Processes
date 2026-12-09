@@ -5,14 +5,17 @@ import re
 import time
 
 from templates import CATALOG, family
+from typed_models import category
 from . import charts, compare_view, kernel, learning, planner
 from .fmt import cell, duration, long_date, num, short_date, template_label
 from .state import features, targets, types
 
 TABS = [('parity', 'Prédictions'), ('learning', 'Précision & tolérance'), ('slices', 'Coupes 1D'), ('data', 'Données'),
         ('matrix', 'Matrice des entrées'), ('distribution', 'Distribution'), ('kernels', 'Noyaux')]
-STEPS = [(1, 'Importer les données', 'dropzone'), (2, 'Configurer le modèle', 'config'), (3, 'Explorer les résultats', 'results'),
-         (5, 'Prédire', 'predictions-view'), (4, 'Plan d’expériences', 'planner')]
+# Vues proposées selon la sélection : un jeu de données seul (configuration), ou un modèle (entraîné, rouvert ou en calcul).
+# Le plan d'expériences est une propriété du modèle : il n'est proposé qu'une fois un modèle sélectionné.
+DATASET_TABS = [(2, 'Données et configuration', 'config')]
+MODEL_TABS = [(3, 'Résultats', 'results'), (5, 'Prédire', 'predictions-view'), (4, 'Plan d’expériences', 'planner'), (2, 'Configuration', 'config')]
 TEMPLATE_GROUPS = [('gp', 'Processus gaussiens · avec incertitude', [e['name'] for e in CATALOG if e['family'] == 'GP' and e['group'] == 'base']),
                    ('extended', 'Noyaux GP élargis · CPU seulement', [e['name'] for e in CATALOG if e['group'] == 'extended']),
                    ('point', 'KRR et SVR · régression, sans incertitude', [e['name'] for e in CATALOG if e['family'] != 'GP'])]
@@ -103,7 +106,7 @@ def matrix_cell(dataset, names, kinds, i, j):
     def values(name):
         kind, k = kinds.get(name, 'numeric'), columns.index(name)
         if kind == 'categorical':
-            return [None if r[k] is None or not str(r[k]).strip() else planner.category(r[k]) for r in dataset['records']]
+            return [None if r[k] is None or not str(r[k]).strip() else category(r[k]) for r in dataset['records']]
         return dataset['numeric_data'][name]
     vertical, horizontal = names[i], names[j]
     note, fig = charts.matrix_cell(vertical, horizontal, values(horizontal), values(vertical),
@@ -350,9 +353,14 @@ def library_items(content, dataset_id, busy):
 
 
 # ---------------------------------------------------------------- page
-def step_disabled(number, busy, trained, has_dataset, has_result, feats):
-    return busy or (number == 1 and trained) or (number == 2 and not has_dataset) or (number in (3, 5) and not has_result) or (
-        number == 4 and (not has_dataset or not feats))
+def tabs_for(s, has_dataset):
+    if s.trained or s.pending:
+        return MODEL_TABS
+    return DATASET_TABS if has_dataset else []
+
+
+def step_disabled(number, busy, tabs, has_result, feats):
+    return busy or number not in [n for n, _, _ in tabs] or (number in (3, 5) and not has_result) or (number == 4 and not feats)
 
 
 def download_name(core, s, suffix):
@@ -385,13 +393,17 @@ def page(core, s):
     result = job['result'] if job and job['status'] == 'done' else None
     columns = [c['name'] for c in dataset['columns']] if dataset else []
     feats = features(s, columns)
+    if not dataset:
+        s.step = 1
     step = s.step
-    steps = []
-    for number, label, controls in STEPS:
-        disabled = step_disabled(number, busy, s.trained, bool(dataset), bool(result), feats)
-        steps.append(dict(number=number, label=label, controls=controls, disabled=disabled, active=number == step, done=number < step,
-                          hidden=(number == 1 and s.trained) or (number == 5 and not result)))
-    if step == 4:
+    tabs = tabs_for(s, bool(dataset))
+    if step not in [n for n, _, _ in tabs] and tabs:
+        s.step = step = tabs[0][0]
+    steps = [dict(number=number, label=label, controls=controls, active=number == step,
+                  disabled=step_disabled(number, busy, tabs, bool(result), feats)) for number, label, controls in tabs]
+    if not dataset:
+        view = 'welcome'
+    elif step == 4 and result:
         view = 'planner'
     elif step == 5 and result:
         view = 'predictions'
@@ -400,11 +412,11 @@ def page(core, s):
     elif step == 3 and result:
         view = 'results'
     else:
-        view = 'preview' if dataset else 'empty'
-    status = s.note or ({'planner': 'Modèle disponible' if result else 'Plan sans modèle', 'predictions': 'Modèle disponible', 'progress': 'Calcul en cours',
-                         'results': 'Modèle rouvert' if s.restored else 'Analyse terminée', 'preview': 'Données importées', 'empty': 'En attente de données'}[view])
-    ctx = dict(s=s, busy=busy, running=running, step=step, steps=steps, view=view, status=status, trained=s.trained, result=result is not None,
-               job_id=s.job_id, design_id=s.design_id,
+        view = 'preview'
+    status = s.note or ({'planner': 'Modèle disponible', 'predictions': 'Modèle disponible', 'progress': 'Calcul en cours',
+                         'results': 'Modèle rouvert' if s.restored else 'Analyse terminée', 'preview': 'Données importées', 'welcome': ''}[view])
+    ctx = dict(s=s, busy=busy, mode='model' if tabs is MODEL_TABS else 'dataset' if dataset else 'welcome', step=step, steps=steps, view=view, status=status, trained=s.trained, result=result is not None,
+               job_id=s.job_id,
                panel_title={5: 'Prédire', 4: 'Plan d’expériences', 3: 'Entraînement' if running else 'Résultats'}.get(step, 'Données'),
                dataset=dataset, downloads=list(s.downloads), file_name=(dataset or {}).get('filename', ''),
                report_name=download_name(core, s, 'rapport-complet.pdf'), csv_name=download_name(core, s, 'predictions.csv'))
@@ -429,7 +441,7 @@ def page(core, s):
         ctx['prediction'] = prediction(s, result)
         ctx['excel'] = excel(s, result)
     if view == 'planner':
-        ctx['planner'] = planner_view(s, result, dataset, columns)
+        ctx['planner'] = planner_view(s, result)
     if s.compare:
         ctx['compare'] = compare_view.view(s.compare)
     return ctx
@@ -445,9 +457,9 @@ def excel(s, result):
     return dict(state=state, features=result['features'], targets=result.get('targets') or [result['target']])
 
 
-def planner_view(s, result, dataset, columns):
+def planner_view(s, result):
     p = s.planner
-    outputs = [o for o in result.get('outputs') or [{**result, 'type': 'numeric'}]] if result else []
+    outputs = result.get('outputs') or [{**result, 'type': 'numeric'}]
     focus = planner.focus_output(p, result)
     variables = []
     for j, (r, d) in enumerate(zip(p['schema'], p['domain'])):
@@ -468,13 +480,13 @@ def planner_view(s, result, dataset, columns):
     axes_x = [(f'feature:{j}', r['name']) for j, r in enumerate(p['schema'])]
     axes_y = [('', 'Projection 1D'), *axes_x, *[('output:' + o['target'], o['target'] + ' prédit') for o in outputs]]
     table = planner.table(p) if p['proposals'] else None
-    return dict(p=p, variables=variables, constraints=constraints, outputs=[o['target'] for o in outputs], has_model=bool(result),
+    return dict(p=p, variables=variables, constraints=constraints, outputs=[o['target'] for o in outputs],
                 active=p['mode'] == 'active', focus_output=focus, classes=(focus or {}).get('classes') or [],
                 mode_note=('Le LHS forme un réservoir. Le modèle choisit des points éloignés et incertains, puis diversifie le lot. '
                            'Les distributions décrivent le réservoir, pas nécessairement le lot retenu.') if p['mode'] == 'active'
-                else 'Créez un plan initial sans entraînement. Le LHS répartit les quantiles selon la loi choisie pour chaque entrée.',
+                else 'Plan LHS indépendant du modèle. Le LHS répartit les quantiles selon la loi choisie pour chaque entrée.',
                 count_max='200' if p['mode'] == 'active' else '3000', distributions=planner.DISTRIBUTIONS, axes_x=axes_x, axes_y=axes_y,
-                chart=charts.encode(planner.chart(p, result, dataset)),
+                chart=charts.encode(planner.chart(p, result)),
                 table=dict(headers=table[0], rows=[[cell(v) for v in row] for row in table[1]]) if table else None,
                 diagnostics=(p['proposals'] or {}).get('method') or '')
 

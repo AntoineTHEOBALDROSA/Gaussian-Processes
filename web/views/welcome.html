@@ -1,0 +1,17 @@
+<section id="welcome" class="panel welcome" aria-labelledby="welcome-title">
+  <p class="eyebrow">BIENVENUE</p>
+  <h2 id="welcome-title">Que voulez-vous faire ?</h2>
+  <p class="note">Importez des résultats de simulation pour entraîner un modèle, ou rouvrez un modèle déjà enregistré. {% if library.models or library.datasets %}Vous pouvez aussi choisir un élément de la bibliothèque, à gauche.{% endif %}</p>
+  <div class="welcome-options">
+    <form id="upload-form" class="welcome-option" enctype="multipart/form-data" onsubmit="return false">
+      <h3>Importer des données</h3>
+      <p class="note">Un tableau de résultats : une ligne par simulation, les entrées et les sorties en colonnes.</p>
+      <label class="dropzone{% if busy %} disabled{% endif %}" id="dropzone" for="file-input"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/></svg><strong>Glissez votre fichier ici</strong><span>ou <u>parcourir les fichiers</u></span><small>CSV ou Excel (.xlsx) · 20 Mo max.</small><input id="file-input" name="file" type="file" accept=".csv,.xlsx" aria-label="Choisir un fichier CSV ou Excel"{% if busy %} disabled{% endif %} data-on:change="@post('/ui/upload', {contentType: 'form'})"></label>
+    </form>
+    <div class="welcome-option">
+      <h3>Ouvrir un modèle</h3>
+      <p class="note">Un modèle sauvegardé (.onnx.zst, ou ancienne sauvegarde .gpmodel) : résultats, prédictions et plan d’expériences sans nouvel entraînement.</p>
+      <button id="welcome-open-model" class="secondary-button" type="button"{% if busy %} disabled{% endif %} data-on:click="document.getElementById('model-input').click()">Choisir un modèle…</button>
+    </div>
+  </div>
+</section>

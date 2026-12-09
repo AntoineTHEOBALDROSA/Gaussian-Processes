@@ -1,11 +1,6 @@
 {% from 'macros.html' import options %}
 <aside id="input-panel" class="panel input-panel">
   <div class="section-heading"><span class="section-number">01</span><h2>Vos données</h2></div>
-  {% if step == 1 %}
-  <form id="upload-form" enctype="multipart/form-data" onsubmit="return false">
-    <label class="dropzone{% if busy %} disabled{% endif %}" id="dropzone" for="file-input"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/></svg><strong>Glissez votre fichier ici</strong><span>ou <u>parcourir les fichiers</u></span><small>CSV ou Excel (.xlsx) · 20 Mo max.</small><input id="file-input" name="file" type="file" accept=".csv,.xlsx" aria-label="Choisir un fichier CSV ou Excel"{% if busy %} disabled{% endif %} data-on:change="@post('/ui/upload', {contentType: 'form'})"></label>
-  </form>
-  {% endif %}
   {% if dataset %}
   <div id="file-summary" class="file-summary"><div class="file-icon">{{ file_kind }}</div><div><strong id="file-name">{{ file_name }}</strong><small id="file-meta">{{ file_meta }}</small></div>{% if not trained %}<button id="clear-file" class="icon-button" type="button" aria-label="Retirer le fichier"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/clear')">×</button>{% endif %}</div>
   {% endif %}
@@ -42,5 +37,4 @@
   </form>
   <button id="run" class="primary-button" type="button"{% if not c.can_run %} disabled{% endif %} data-on:click="@post('/ui/analyze')"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 3 8 5-8 5Z" fill="currentColor"/></svg>Lancer l’analyse</button>
   {% endif %}
-  <p class="privacy"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><rect x="3" y="7" width="10" height="7" rx="1"/><path d="M5 7V4a3 3 0 0 1 6 0v3"/></svg>Vos données restent sur votre machine.</p>
 </aside>

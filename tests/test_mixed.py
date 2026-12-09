@@ -206,8 +206,6 @@ class DesignTests(unittest.TestCase):
         with patch('models.GPRWrapper.fit',side_effect=AssertionError('No model')):
             response=client.post('/api/design',json=dict(dataset_id=dataset['id'],features=['X','Z'],targets=['Y'],count=15,domain=[dict(name='X',minimum=0,maximum=12),dict(name='Z',minimum=20,maximum=200)],constraints=[]))
         self.assertEqual(response.status_code,200,response.get_json());self.assertEqual(len(response.get_json()['rows']),15)
-        pdf=client.get('/api/designs/'+response.get_json()['id']+'/report.pdf')
-        self.assertEqual(pdf.status_code,200);self.assertTrue(pdf.data.startswith(b'%PDF-'))
         bad=client.post('/api/design',json=dict(dataset_id=dataset['id'],features=[[]]))
         self.assertEqual(bad.status_code,400)
 

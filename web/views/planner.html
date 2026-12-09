@@ -5,7 +5,7 @@
         data-on:change="evt.target.matches('[data-local]') || @post('/ui/planner', {contentType: 'form'})"
         data-on:input__debounce.500ms="evt.target.matches('[data-local], select, [type=checkbox]') || @post('/ui/planner', {contentType: 'form'})"
         data-on:submit="@post('/ui/planner/generate', {contentType: 'form'})">
-    <div class="planner-mode"><label>Objectif<select id="design-mode" name="mode"{% if busy %} disabled{% endif %}><option value="lhs"{% if not pl.active %} selected{% endif %}>Créer un plan LHS</option><option value="active"{% if pl.active %} selected{% endif %}{% if not pl.has_model %} disabled{% endif %}>Enrichir avec le modèle entraîné</option></select></label><p id="design-mode-note" class="note">{{ pl.mode_note }}</p></div>
+    <div class="planner-mode"><label>Objectif<select id="design-mode" name="mode"{% if busy %} disabled{% endif %}><option value="lhs"{% if not pl.active %} selected{% endif %}>Créer un plan LHS</option><option value="active"{% if pl.active %} selected{% endif %}>Enrichir avec le modèle entraîné</option></select></label><p id="design-mode-note" class="note">{{ pl.mode_note }}</p></div>
     <div class="planner-section"><h3>1. Définir les entrées et leurs lois</h3><p class="note">La loi normale est tronquée aux bornes indiquées. Les poids des catégories définissent leurs proportions souhaitées.</p>
       <label class="field-label" for="domain-search">Rechercher une entrée</label><input id="domain-search" type="search" placeholder="Nom de la variable…" data-local data-bind:_domain>
       <div id="design-domain" class="design-domain">

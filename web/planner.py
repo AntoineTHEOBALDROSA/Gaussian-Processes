@@ -4,7 +4,6 @@ import csv
 import io
 import re
 
-from typed_models import category
 from . import charts
 
 NUMBER = re.compile(r'^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$', re.I)
@@ -21,25 +20,8 @@ def decimal(text, label):
     return float(raw)
 
 
-def column_values(metadata, name, kind):
-    j = [c['name'] for c in metadata['columns']].index(name)
-    if kind == 'categorical':
-        return [category(r[j]) for r in metadata['records'] if r[j] is not None and str(r[j]).strip()]
-    return [v for v in metadata['numeric_data'][name] if v is not None]
-
-
-def schema_for(result, metadata, chosen, kinds):
-    if result:
-        return [{**r, 'type': r.get('type') or 'numeric'} for r in result['input_ranges']]
-    schema = []
-    for name in chosen:
-        values = column_values(metadata, name, kinds[name])
-        if kinds[name] == 'categorical':
-            schema.append(dict(name=name, type='categorical', categories=list(dict.fromkeys(values)), mode=values[0] if values else None))
-        else:
-            schema.append(dict(name=name, type='numeric', minimum=min(values) if values else 0, maximum=max(values) if values else 1,
-                               median=sum(values) / len(values) if values else 0))
-    return schema
+def schema_for(result):
+    return [{**r, 'type': r.get('type') or 'numeric'} for r in result['input_ranges']]
 
 
 def text(value):
@@ -52,14 +34,14 @@ def new_planner(key, schema, result, metadata):
         if r['type'] == 'categorical':
             domain.append(dict(categories=[dict(value=c, checked=True, weight='1') for c in r['categories']]))
         else:
-            values = column_values(metadata, r['name'], 'numeric') if metadata else []
+            values = [v for v in metadata['numeric_data'][r['name']] if v is not None]
             domain.append(dict(minimum=text(r['minimum']), maximum=text(r['maximum']), distribution='uniform', mean=text(r['median']),
                                std=text(max((r['maximum'] - r['minimum']) / 6, 1e-6)), integer=bool(values) and all(float(v).is_integer() for v in values)))
-    outputs = [o['target'] for o in result.get('outputs') or [result]] if result else []
-    planner = dict(key=key, schema=schema, domain=domain, constraints=[], mode='active' if result else 'lhs', seed='2025', pool='4096',
+    outputs = [o['target'] for o in result.get('outputs') or [result]]
+    planner = dict(key=key, schema=schema, domain=domain, constraints=[], mode='active', seed='2025', pool='4096',
                    exclude=True, target='', focus=False, ymin='', ymax='', klass='', proposals=None, message='',
                    x='feature:0', y='feature:1' if len(schema) > 1 else ('output:' + outputs[0] if outputs else ''))
-    planner['count'] = '10' if planner['mode'] == 'active' else '30'
+    planner['count'] = '10'
     return planner
 
 
@@ -132,7 +114,7 @@ def clear(planner):
 
 
 # ---------------------------------------------------------------- formulaire
-def update(planner, form, job_available):
+def update(planner, form):
     """Relit tout le formulaire ; tout changement hors aperçu (axes) efface les points proposés."""
     before = copy.deepcopy({k: v for k, v in planner.items() if k not in ('x', 'y', 'proposals', 'message', 'schema')})
     schema = planner['schema']
@@ -141,7 +123,7 @@ def update(planner, form, job_available):
         planner['count'] = '10' if mode == 'active' else '30'
     else:
         planner['count'] = form.get('count', planner['count'])
-    planner['mode'] = mode if job_available or mode == 'lhs' else 'lhs'
+    planner['mode'] = mode
     for key in ('seed', 'pool', 'ymin', 'ymax', 'klass', 'x', 'y'):
         planner[key] = form.get(key, planner[key])
     planner['target'] = form.get('target', planner['target'])
@@ -190,7 +172,7 @@ def remove_constraint(planner, index):
 
 
 def payload(planner, result, job_id, dataset_id, chosen, outputs, kinds):
-    """Requête du plan (LHS ou enrichissement par le modèle), validée comme dans l'ancienne interface."""
+    """Requête du plan (LHS ou enrichissement par le modèle)."""
     schema, domain = planner['schema'], []
     for r, d in zip(schema, planner['domain']):
         if r['type'] == 'categorical':
@@ -233,13 +215,11 @@ def payload(planner, result, job_id, dataset_id, chosen, outputs, kinds):
                 data['target_range'] = [decimal(planner['ymin'], 'la sortie minimale'), decimal(planner['ymax'], 'la sortie maximale')]
     else:
         data.update(dataset_id=dataset_id, features=chosen, targets=outputs, column_types=kinds, exclude_known=planner['exclude'],
-                    job_id=job_id if result else None)
+                    job_id=job_id)
     return data
 
 
 def focus_output(planner, result):
-    if not result:
-        return None
     return next((o for o in result.get('outputs') or [] if o['target'] == planner['target']), None) or (
         {**result, 'type': 'numeric'} if result['target'] == planner['target'] and not result.get('outputs') else None)
 
@@ -256,12 +236,12 @@ def axis_categorical(planner, result, key):
     if key.startswith('feature:'):
         index = int(key[8:])
         return index < len(planner['schema']) and planner['schema'][index]['type'] == 'categorical'
-    if key.startswith('output:') and result:
+    if key.startswith('output:'):
         return any(o['target'] == key[7:] and o.get('type') == 'categorical' for o in result.get('outputs') or [])
     return False
 
 
-def chart(planner, result, metadata):
+def chart(planner, result):
     x, y, data, traces = planner['x'], planner['y'], planner['proposals'], []
 
     def proposed(row, key):
@@ -272,38 +252,18 @@ def chart(planner, result, metadata):
             return p.get('mean', p.get('label'))
         return 0
 
-    if result:
-        def observed(i, key):
-            if key.startswith('feature:'):
-                return result['data']['x'][i][int(key[8:])]
-            if key.startswith('output:'):
-                return ((result['data'].get('y_by_target') or {}).get(key[7:]) or result['data']['y'])[i]
-            return 0
-        for part, name, color, symbol in (('train', 'Apprentissage', '#93a4bb', 'circle'), ('test', 'Test réservé', '#54769d', 'diamond-open'),
-                                          ('added', 'Ajoutés', '#339e8f', 'star')):
-            ids = result['data'].get(part) or []
-            if ids:
-                traces.append(dict(x=[observed(i, x) for i in ids], y=[observed(i, y) for i in ids], mode='markers', name=name,
-                                   marker=dict(color=color, size=7, symbol=symbol, opacity=.65), hovertemplate=name + '<br>%{x}<br>%{y}<extra></extra>'))
-    elif metadata:
-        names = [c['name'] for c in metadata['columns']]
-
-        def value(record, key):
-            if not key.startswith('feature:'):
-                return 0
-            s = planner['schema'][int(key[8:])]
-            v = record[names.index(s['name'])]
-            if v is None:
-                return None
-            if s['type'] == 'categorical':
-                return category(v)
-            try:
-                return decimal(v, s['name'])
-            except ValueError:
-                return None
-        records = metadata['records']
-        traces.append(dict(x=[value(r, x) for r in records], y=[value(r, y) for r in records], mode='markers', name='Données importées',
-                           marker=dict(color='#93a4bb', size=7, opacity=.65)))
+    def observed(i, key):
+        if key.startswith('feature:'):
+            return result['data']['x'][i][int(key[8:])]
+        if key.startswith('output:'):
+            return ((result['data'].get('y_by_target') or {}).get(key[7:]) or result['data']['y'])[i]
+        return 0
+    for part, name, color, symbol in (('train', 'Apprentissage', '#93a4bb', 'circle'), ('test', 'Test réservé', '#54769d', 'diamond-open'),
+                                      ('added', 'Ajoutés', '#339e8f', 'star')):
+        ids = result['data'].get(part) or []
+        if ids:
+            traces.append(dict(x=[observed(i, x) for i in ids], y=[observed(i, y) for i in ids], mode='markers', name=name,
+                               marker=dict(color=color, size=7, symbol=symbol, opacity=.65), hovertemplate=name + '<br>%{x}<br>%{y}<extra></extra>'))
     if data:
         traces.append(dict(x=[proposed(r, x) for r in data['rows']], y=[proposed(r, y) for r in data['rows']], mode='markers', name='Points proposés',
                            marker=dict(color='#cd654c', size=10, symbol='diamond', line=dict(color='#fff', width=1)),

@@ -19,7 +19,7 @@ class LocalWorkflowTests(unittest.TestCase):
         self.assertEqual(self.upload('hello', 'test.txt').status_code, 400)
         # Categorical-only files are now valid imports (training still needs >=10 rows).
         self.assertEqual(self.upload('x,y\na,b\nc,d').status_code, 200)
-        self.assertEqual(self.client.post('/api/example', headers={'Origin':'https://example.org'}).status_code, 403)
+        self.assertEqual(self.client.post('/api/upload', headers={'Origin':'https://example.org'}).status_code, 403)
         self.assertEqual(self.client.get('/', headers={'Host':'malicious.test'}).status_code, 400)
 
     def test_french_csv_and_numeric_metadata(self):

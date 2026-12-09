@@ -4,10 +4,12 @@
     <button id="library-toggle" class="library-toggle" type="button" aria-controls="library-body" aria-label="Masquer ou afficher la bibliothèque" title="Masquer ou afficher la bibliothèque" data-on:click="$_library = !$_library; localStorage.setItem('gp-library', $_library ? 'open' : 'closed')"><span class="library-toggle-icon library-when-open" aria-hidden="true">«</span><span class="library-toggle-label library-when-open">Masquer</span><span class="library-toggle-icon library-when-closed" aria-hidden="true">»</span><span class="library-toggle-label library-when-closed">Afficher</span></button>
   </div>
   <div id="library-body" class="library-body">
-    {% for kind, title, empty in [('models', 'Modèles', 'Aucun modèle : lancez une analyse.'), ('datasets', 'Jeux de données', 'Aucun fichier : importez des données.')] %}
+    <form id="model-form" enctype="multipart/form-data" hidden><input id="model-input" name="file" type="file" accept=".zst,.onnx,.gpmodel" aria-label="Choisir un modèle sauvegardé" data-on:change="@post('/ui/open-model', {contentType: 'form'})"></form>
+    <form id="dataset-form" enctype="multipart/form-data" hidden><input id="dataset-input" name="file" type="file" accept=".csv,.xlsx" aria-label="Choisir un fichier CSV ou Excel" data-on:change="@post('/ui/upload', {contentType: 'form'})"></form>
+    {% for kind, title, empty, add, input in [('models', 'Modèles', 'Aucun modèle : lancez une analyse.', 'Ouvrir un modèle sauvegardé', 'model-input'), ('datasets', 'Jeux de données', 'Aucun fichier : importez des données.', 'Importer des données (CSV ou Excel)', 'dataset-input')] %}
     {% set items = library[kind] %}
     <section class="library-section" aria-labelledby="library-{{ kind }}-title">
-      <h3 id="library-{{ kind }}-title">{{ title }} <span id="library-{{ kind }}-count" class="library-count">{% if items %}({{ items | length }}){% endif %}</span></h3>
+      <h3 id="library-{{ kind }}-title"><span>{{ title }}</span><button type="button" class="library-add" aria-label="{{ add }}" title="{{ add }}"{% if busy %} disabled{% endif %} data-on:click="document.getElementById('{{ input }}').click()">+</button></h3>
       <ul id="library-{{ kind }}" class="library-list">
         {% for item in items %}
         <li id="library-{{ kind }}-{{ item.id }}" class="library-item{% if item.active %} active{% endif %}">

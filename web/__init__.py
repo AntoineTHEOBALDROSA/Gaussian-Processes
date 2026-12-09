@@ -199,7 +199,9 @@ def register_ui(app, core):
     def upload(s):
         idle()
         raw, filename = uploaded()
-        set_dataset(s, core.store_dataset(raw, filename))
+        metadata = core.store_dataset(raw, filename)
+        reset(s)  # nouveau fichier : la sélection précédente est fermée
+        set_dataset(s, metadata)
 
     @post('/ui/clear')
     def clear(s):
@@ -213,7 +215,7 @@ def register_ui(app, core):
             entry = core.jobs.get(s.job_id or '')
         has_result = bool(entry) and entry['status'] == 'done'
         columns = [c['name'] for c in dataset(s)['columns']] if s.dataset_id else []
-        if number not in (1, 2, 3, 4, 5) or view.step_disabled(number, core.running(), s.trained, bool(s.dataset_id), has_result, features(s, columns)):
+        if view.step_disabled(number, core.running(), view.tabs_for(s, bool(s.dataset_id)), has_result, features(s, columns)):
             return None
         s.step, s.note, s.transfer = number, '', ''
         if number == 4:
@@ -560,43 +562,40 @@ def register_ui(app, core):
         metadata = dataset(s)
         with core.lock:
             entry = core.jobs.get(s.job_id or '')
-        result = entry['result'] if entry and entry['status'] == 'done' else None
+        if not entry or entry['status'] != 'done':
+            raise ValueError('Le plan d’expériences demande un modèle entraîné.')
+        result = entry['result']
         chosen = features(s, [c['name'] for c in metadata['columns']])
-        key = json.dumps([s.dataset_id, s.job_id if result else None, chosen, types(s)], sort_keys=True)
+        key = json.dumps([s.dataset_id, s.job_id, chosen, types(s)], sort_keys=True)
         if s.planner is None or s.planner['key'] != key:
-            s.planner = planner.new_planner(key, planner.schema_for(result, metadata, chosen, types(s)), result, metadata)
-            s.design_id = None
+            s.planner = planner.new_planner(key, planner.schema_for(result), result, metadata)
         return metadata, result, chosen
 
     @post('/ui/planner')
     def planner_update(s):
         ensure_planner(s)
-        if planner.update(s.planner, request.form, s.trained):
-            s.design_id = None
+        planner.update(s.planner, request.form)
 
     @post('/ui/planner/constraint')
     def planner_add(s):
         ensure_planner(s)
         planner.add_constraint(s.planner)
-        s.design_id = None
 
     @post('/ui/planner/constraint/<int:index>/remove')
     def planner_remove(s, index):
         ensure_planner(s)
         planner.remove_constraint(s.planner, index)
-        s.design_id = None
 
     @post('/ui/planner/generate')
     def planner_generate(s):
         idle()
         metadata, result, chosen = ensure_planner(s)
         if request.form:
-            planner.update(s.planner, request.form, s.trained)
+            planner.update(s.planner, request.form)
         columns = [c['name'] for c in metadata['columns']]
         data = planner.payload(s.planner, result, s.job_id, s.dataset_id, chosen, targets(s, columns), types(s))
         design = core.propose(s.job_id, data) if s.planner['mode'] == 'active' else core.design_plan(data)
         s.planner['proposals'], s.planner['message'] = design, design.get('warning') or ''
-        s.design_id = design.get('id')
 
     @app.get('/ui/planner/plan.csv')
     def planner_csv():
