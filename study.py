@@ -21,6 +21,7 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error, accuracy_sc
 from sklearn.model_selection import KFold, train_test_split
 from models import noyaux_candidats, search_options, bound_diagnostics
 from baselines import run_baselines, point_model, refit_point_model, point_details, curve_task as point_curve_task
+from point_classes import run_class_baselines, point_classifier, class_details, PointClassifier, curve_task as class_curve_task
 from templates import normalize_templates, family, STRUCTURE
 from structure import is_structure, structure_kernel, search as structure_search
 from typed_models import InputEncoder, ModelBundle, category, infer_type, numeric_column
@@ -146,6 +147,8 @@ def slice_plots(model, encoder, ranges, baseline, raw, y, categorical):
 
 def output_details(model, encoder, categorical):
     """Noyau optimisé et diagnostics de bornes du modèle livré."""
+    if isinstance(model, PointClassifier):  # KRR/SVM de classification
+        return class_details(model, encoder.names)
     if getattr(model, 'uncertainty', True) is False:  # KRR/SVR
         return point_details(model, encoder.names)
     if categorical:
@@ -255,8 +258,9 @@ def run_study(frame, options, progress):
     # KRR / SVR candidates : mêmes plis, même test réservé ; classées avec les noyaux GP.
     baselines, hyper = {}, {}
     numeric = [t for t in targets if not cat[t]]
+    categorical = [t for t in targets if cat[t]]
+    positions = [(np.searchsorted(train, fit), np.searchsorted(train, valid)) for fit, valid in partitions]
     if numeric and point_names:
-        positions = [(np.searchsorted(train, fit), np.searchsorted(train, valid)) for fit, valid in partitions]
         progress(60, 'KRR et SVR', 'Apprentissage des hyperparamètres dans chaque pli')
         try:
             baselines, hyper = run_baselines(train_X, {t: ys[t][train] for t in numeric}, test_X, {t: ys[t][test] for t in numeric},
@@ -266,6 +270,17 @@ def run_study(frame, options, progress):
             if not any(gp_names.values()):  # aucun autre candidat : l'étude ne peut pas continuer
                 raise
             messages.append(f'Candidats KRR/SVR indisponibles : {exc}')
+    if categorical and point_names:  # détection de mode : KRR un contre tous et SVM, classés par log-loss
+        progress(66, 'KRR et SVM', 'Classification : apprentissage des hyperparamètres dans chaque pli')
+        try:
+            found, learned = run_class_baselines(train_X, {t: ys[t][train] for t in categorical}, test_X,
+                                                 {t: ys[t][test] for t in categorical}, positions, in_search, encoder.names,
+                                                 classes, lambda detail: progress(68, 'KRR et SVM', detail), point_names)
+            baselines.update(found); hyper.update(learned)
+        except Exception as exc:
+            if not any(gp_names.values()):
+                raise
+            messages.append(f'Candidats KRR/SVM de classification indisponibles : {exc}')
     for t in targets:
         rankings[t] = sorted(rankings[t] + baselines.get(t, []), key=lambda row: row['score'])
         if not rankings[t]:
@@ -293,7 +308,8 @@ def run_study(frame, options, progress):
                        'Ajustement du noyau retenu', f'Départs depuis les plis : {n}/{len(final_tasks)}'), len(search_X)) if final_tasks else []
     train_models = {}
     for t in point_targets:  # KRR/SVR : hyperparamètres appris, ajustement sur les 80 %
-        train_models[t] = point_model(winners[t], hyper[t][winners[t]], train_X, ys[t][train])
+        train_models[t] = (point_classifier(winners[t], hyper[t][winners[t]], train_X, ys[t][train], classes[t]) if cat[t]
+                           else point_model(winners[t], hyper[t][winners[t]], train_X, ys[t][train]))
     for t in gp_targets:
         candidates = [f for f, key in zip(fitted, final_keys) if key == t]
         for _, alerts, _ in candidates:
@@ -323,7 +339,9 @@ def run_study(frame, options, progress):
             for size in sizes[:-1]:
                 for _ in range(repeats):
                     ids = rng.choice(len(train), size, replace=False)
-                    batch.append((point_curve_task, winners[t], hyper[t][winners[t]], train_X[ids], y_train[ids], test_X, ys[t][test]))
+                    batch.append((class_curve_task, winners[t], hyper[t][winners[t]], train_X[ids], y_train[ids], test_X, ys[t][test], classes[t])
+                                 if cat[t] else
+                                 (point_curve_task, winners[t], hyper[t][winners[t]], train_X[ids], y_train[ids], test_X, ys[t][test]))
                     batch_keys.append(('curve', t, size))
             continue
         template = kernel_template(all_encoder, winners[t], cat[t], search, bounds)

@@ -20,7 +20,7 @@ TEMPLATE_GROUPS = [('gp', 'Processus gaussiens · avec incertitude', [e['name'] 
                    ('extended', 'Noyaux GP élargis · CPU seulement', [e['name'] for e in CATALOG if e['group'] == 'extended']),
                    ('structure', 'Structure composée · grammaire SE, LIN, PER, RQ avec + et × (Duvenaud et al.) · CPU seulement',
                     [e['name'] for e in CATALOG if e['group'] == 'structure']),
-                   ('point', 'KRR et SVR · régression, sans incertitude', [e['name'] for e in CATALOG if e['family'] != 'GP'])]
+                   ('point', 'KRR et SVR · sans incertitude · en classification : KRR un contre tous et SVM', [e['name'] for e in CATALOG if e['family'] != 'GP'])]
 ROW_HEIGHT, WINDOW = 40, 35
 
 
@@ -44,9 +44,6 @@ def current(result, target):
 def template_problem(s, columns):
     if not s.templates:
         return 'Cochez au moins un modèle candidat.'
-    classes = [n for n in targets(s, columns) if s.config[n]['type'] == 'categorical']
-    if classes and not any(family(n) == 'GP' for n in s.templates):
-        return f'Les sorties catégorielles ({", ".join(classes)}) demandent au moins un noyau GP : KRR et SVR ne font que de la régression.'
     return None
 
 
@@ -173,7 +170,7 @@ def stored_results(library, dataset_id, active, busy, columns=(), existing=None)
                         choices=[(r['model']['id'], f'{template_label(r["output"]["kernel"]) if r["output"].get("kernel") else r["model"]["name"]} · {short_date(r["model"]["created"])}')
                                  for r in items]
                         + [('col:' + name, name + ' (fichier)') for name, of in (existing or {}).items() if of == target]))
-        out[-1]['comparable'] = not categorical and len(out[-1]['choices']) > 1
+        out[-1]['comparable'] = len(out[-1]['choices']) > 1
     others = [dict(id=m['id'], name=m['name'], outputs=', '.join(m.get('targets') or []), features=', '.join(m.get('features') or []),
                    kernels=', '.join(template_label(k) for k in m.get('kernels') or [] if k), dataset=m.get('dataset') or '—',
                    created=short_date(m['created']), missing=', '.join(missing(m)))
@@ -216,13 +213,26 @@ def kernels_tab(r, result, variant, restored):
         def params(b):
             lengths = list((b.get('lengths') or {}).items())
             shown = [f'ℓ {k} = {num(v, 3)}' for k, v in lengths[:4]] + (['…'] if len(lengths) > 4 else [])
-            names = {'alpha': 'α', 'epsilon': 'ε'}
+            names = {'alpha': 'α', 'epsilon': 'ε', 'T': 'T'}
             return ' · '.join([f'{names.get(k, k)} = {num(v, 3)}' for k, v in b['params'].items()] + shown)
         winner = next((k for k in r['ranking'] if k['name'] == r['kernel']), r['ranking'][0])
-        gp_row = [[template_label(r['kernel']), winner.get('score', winner.get('rmse')), winner.get('std'), r['metrics']['rmse'], r['metrics']['mae'],
+        classifying = r.get('type') == 'categorical'
+        tested = (lambda m: [m.get('accuracy'), m.get('log_loss')]) if classifying else (lambda m: [m.get('rmse'), m.get('mae')])
+        gp_row = [[template_label(r['kernel']), winner.get('score', winner.get('rmse')), winner.get('std'), *tested(r['metrics']),
                    'voir ci-dessous', winner.get('seconds')]] if (r.get('family') or 'GP') == 'GP' else []
-        rows = gp_row + [[b['name'], b['score'], b['std'], b['rmse'], b['mae'], params(b), b['seconds']] for b in r['baselines']]
-        baselines = [dict(cells=[cell(v) for v in row], selected=row[0] == template_label(r['kernel'])) for row in rows]
+        rows = gp_row + [[b['name'], b['score'], b['std'], *tested(b), params(b), b['seconds']] for b in r['baselines']]
+        baselines = dict(rows=[dict(cells=[cell(v) for v in row], selected=row[0] == template_label(r['kernel'])) for row in rows],
+                         headers=['Modèle', 'Log-loss CV' if classifying else 'Score CV', 'Écart-type',
+                                  *(['Exactitude test (%)', 'Log-loss test'] if classifying else ['RMSE test', 'MAE test']), 'Paramètres', 'Durée (s)'],
+                         title='KRR et SVM (classification) sur le test réservé' if classifying else 'KRR et SVR sur le test réservé',
+                         note=('Mêmes plis et même test réservé que le GP. KRR : régression ridge à noyau sur les indicatrices ±1 de chaque classe '
+                               '(un contre tous), longueurs et α minimisant l’erreur « laisser un point de côté ». SVM : un SVC par classe, '
+                               'longueurs de la KRR RBF, C choisi par validation interne. Les scores deviennent des probabilités par '
+                               'softmax(T · score), la température T étant ajustée hors pli. Classement par log-loss, comme le GP.') if classifying else
+                              ('Mêmes plis de validation croisée et même test réservé que le GP. Chaque modèle apprend une longueur par entrée : '
+                               'la KRR minimise l’erreur « laisser un point de côté » (L-BFGS-B), la SVR reprend les longueurs de la KRR RBF et '
+                               'optimise C et ε par validation croisée interne. Le modèle livré est celui qui a le meilleur score de validation '
+                               'croisée ; KRR et SVR ne fournissent pas d’intervalle.'))
     diagnostics = None
     if r.get('bound_diagnostics'):
         variants = r.get('kernel_variants') or []
@@ -246,8 +256,14 @@ def kernels_tab(r, result, variant, restored):
                                'Arrêt dès que le BIC ne baisse plus. ' + (f'Entrées : {inputs}.' if inputs else '')))
     warnings = result.get('warnings') or []
     _, changes = kernel.proposed_bounds(result)
+    if restored:
+        # Modèle rouvert : on montre le modèle choisi, pas la comparaison des candidats de l'entraînement.
+        return dict(title='Modèle · ' + template_label(r['kernel']),
+                    description='Modèle rouvert : hyperparamètres appris et bornes du noyau enregistré.',
+                    ranking=None, ranking_headers=None, baselines=None, diagnostics=diagnostics, structure=None, warnings=warnings,
+                    changes=changes, restored=restored, show_warnings=bool(warnings) or bool(kernel.bound_hits(result)))
     return dict(title=f'Comparaison des {len(r["ranking"])} modèles candidats',
-                description='Classement par score moyen de la validation croisée, mêmes plis pour tous. Le meilleur est livré ; KRR et SVR ne donnent pas d’incertitude.',
+                description='Classement par score moyen de la validation croisée, mêmes plis pour tous. Le meilleur est livré ; KRR, SVR et SVM ne donnent pas d’incertitude sur le modèle.',
                 ranking=ranking, ranking_headers=['Modèle', (r.get('score_name') or 'RMSE') + ' CV', 'Écart-type', 'Durée (s)', 'Alertes'],
                 baselines=baselines, diagnostics=diagnostics, structure=structure, warnings=warnings, changes=changes, restored=restored,
                 show_warnings=bool(warnings) or bool(kernel.bound_hits(result)))

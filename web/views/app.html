@@ -29,7 +29,7 @@
   <div class="workspace{% if not (step == 2 and dataset) %} results-mode{% endif %}">
     {% if step == 2 and dataset %}{% include 'inputs.html' %}{% endif %}
     <section class="panel results-panel" aria-label="{{ {5: 'Prédire', 4: 'Plan d’expériences', 3: 'Espace de résultats'}.get(step, 'Exploration des données') }}">
-      <div class="results-heading"><div class="section-heading"><h2 id="panel-title">{{ panel_title }}</h2></div><span id="result-state" class="status-tag">{{ status }}</span></div>
+      {% if view not in ('results', 'preview') %}<div class="results-heading"><div class="section-heading"><h2 id="panel-title">{{ panel_title }}</h2></div><span id="result-state" class="status-tag">{{ status }}</span></div>{% endif %}
       {% if view == 'preview' %}{% include 'preview.html' %}
       {% elif view == 'progress' %}{% include 'progress.html' %}
       {% elif view == 'results' %}{% include 'results.html' %}

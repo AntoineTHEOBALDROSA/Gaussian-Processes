@@ -146,7 +146,7 @@ class WebInterfaceTests(unittest.TestCase):
         roles = dict(re.findall(r'name="role-(\d)"[^>]*>.*?<option value="(\w+)" selected', page))
         self.assertEqual(roles, {'0': 'ignore', '1': 'input', '2': 'output', '3': 'output'})
         self.assertRegex(page, r'name="type-1"[^>]*>(?:(?!</select>).)*value="categorical" selected')
-        second.post('/ui/config/inputs/none')  # « Retirer les entrées » est enregistré aussi
+        second.post('/ui/config', data={'role-0': 'ignore', 'role-1': 'ignore', 'role-2': 'output', 'role-3': 'output'})  # changement enregistré aussi
         self.assertEqual(self.app.extensions['gp'].library.meta('datasets', dataset_id)['roles']['B']['role'], 'ignore')
 
     def test_existing_prediction_column_in_comparator(self):

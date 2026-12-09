@@ -400,6 +400,9 @@ def point_model(name, params, X, y):
 
 def refit_point_model(model, X, y, features):
     """Mêmes hyperparamètres sur de nouvelles données ; réappris si l'encodage a changé de dimension."""
+    if getattr(model, 'classes', None) is not None:  # KRR/SVM de classification
+        from point_classes import refit_classifier
+        return refit_classifier(model, X, y, features)
     try:
         params = hyper_from_json(model.name, model.hyper, X.shape[1])
     except (ValueError, KeyError, TypeError):

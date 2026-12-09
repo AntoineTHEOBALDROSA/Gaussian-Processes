@@ -79,6 +79,8 @@ def point_kernel_math(result):
     name, diagnostics = result['kernel'], result.get('bound_diagnostics') or []
     ell, alpha, c, eps = term('length0', r'\ell_d'), term('alpha', r'\alpha'), term('linear', 'C'), term('mix', r'\varepsilon')
     k = r"k(\mathbf z,\mathbf z')=\left(1+\sqrt{3}r\right)e^{-\sqrt{3}r}" if 'Matérn' in name else r"k(\mathbf z,\mathbf z')=e^{-r^2/2}"
+    if result.get('type') == 'categorical':
+        return class_kernel_math(name, diagnostics, k, ell, alpha, c)
     if name.startswith('SVR'):
         formula = r'f(\mathbf z)=\sum_{i\in\mathrm{SV}}\beta_i\,k(\mathbf z,\mathbf z_i)+b'
     else:
@@ -231,4 +233,31 @@ def structure_math(result, name, diagnostics):
             if d['parameter'].endswith('noise_level'):
                 group, symbol = 'noise', r'\sigma_n^2'
             parameters.append({**d, 'group': group, 'symbol': symbol})
+    return formula, definitions, parameters
+
+
+def class_kernel_math(name, diagnostics, k, ell, alpha, c):
+    """KRR (un contre tous) ou SVM de classification : scores par classe, puis softmax à température."""
+    temperature = term('mix', 'T')
+    if name.startswith('SVM'):
+        score = r'f_c(\mathbf z)=\sum_{i\in\mathrm{SV}_c}\beta_{ic}\,k(\mathbf z,\mathbf z_i)+b_c'
+        extra = r'\min\ \tfrac12\lVert f_c\rVert^2+' + c + r'\sum_i\max\left(0,1-t_{ic}f_c(\mathbf z_i)\right),\quad t_{ic}=\pm1'
+    else:
+        score = (r'f_c(\mathbf z)=\sum_{i}a_{ic}\,k(\mathbf z,\mathbf z_i)+m_c,\quad\mathbf a_c=\left(K+' + alpha
+                 + r'I\right)^{-1}\left(\mathbf t_c-m_c\right),\ t_{ic}=\pm1')
+        extra = None
+    formula = r'P(c\mid\mathbf z)=\frac{e^{' + temperature + r'f_c(\mathbf z)}}{\sum_{c' + "'" + r'}e^{' + temperature + r"f_{c'}(\mathbf z)}}"
+    definitions = [score, k, r"r^2=\sum_{d=1}^{D}\left(\frac{z_d-z'_d}{" + ell + r'}\right)^2'] + ([extra] if extra else [])
+    parameters, index = [], 0
+    for d in diagnostics:
+        p = d['parameter']
+        if p == 'length_scale':
+            index += 1
+            parameters.append({**d, 'group': 'length0', 'symbol': rf'\ell_{{{index}}}'})
+        elif p == 'alpha':
+            parameters.append({**d, 'group': 'alpha', 'symbol': r'\alpha'})
+        elif p == 'C':
+            parameters.append({**d, 'group': 'linear', 'symbol': 'C'})
+        else:
+            parameters.append({**d, 'group': 'mix', 'symbol': 'T'})
     return formula, definitions, parameters

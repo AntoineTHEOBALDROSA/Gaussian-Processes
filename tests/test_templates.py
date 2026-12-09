@@ -38,14 +38,14 @@ class TemplateSelectionTests(unittest.TestCase):
         for bad in ([], ['Inconnu'], ['RBF (ARD)', 'RBF (ARD)'], 'RBF (ARD)'):
             with self.assertRaises(ValueError):
                 normalize_templates(dict(templates=bad))
-        with self.assertRaisesRegex(ValueError, 'au moins un noyau GP'):
-            normalize_templates(dict(templates=['KRR (RBF ARD)'], targets=['Etat']), {'Etat': 'categorical'})
+        # Sortie catégorielle sans GP : KRR/SVM de classification acceptées.
+        self.assertEqual(normalize_templates(dict(templates=['KRR (RBF ARD)'], targets=['Etat']), {'Etat': 'categorical'}), ['KRR (RBF ARD)'])
 
     def test_only_selected_templates_are_ranked(self):
         _, _, job = study(['Matérn 5/2 (ARD)', 'KRR (RBF ARD)'], ('Force', 'Etat'))
         force, etat = job['result']['outputs']
         self.assertEqual(sorted(r['name'] for r in force['ranking']), ['KRR (RBF ARD)', 'Matérn 5/2 (ARD)'])
-        self.assertEqual([r['name'] for r in etat['ranking']], ['Matérn 5/2 (ARD)'])  # KRR : régression seulement
+        self.assertEqual(sorted(r['name'] for r in etat['ranking']), ['KRR (RBF ARD)', 'Matérn 5/2 (ARD)'])  # KRR de classification
         self.assertEqual(force['kernel'], force['ranking'][0]['name'])  # meilleur score de validation livré
         self.assertEqual(job['result']['templates'], ['Matérn 5/2 (ARD)', 'KRR (RBF ARD)'])
 
@@ -86,9 +86,6 @@ class TemplateSelectionTests(unittest.TestCase):
         upload = client.post('/api/upload', data={'file': (io.BytesIO(frame.to_csv(index=False).encode()), 'base.csv')}).get_json()
         base = dict(dataset_id=upload['id'], features=['X', 'Matiere'], targets=['Force', 'Etat'], target='Force', quality='quick',
                     device='cpu', column_types={'Matiere': 'categorical', 'Etat': 'categorical'})
-        refused = client.post('/api/analyze', json=dict(base, templates=['KRR (RBF ARD)']))
-        self.assertEqual(refused.status_code, 400)
-        self.assertIn('noyau GP', refused.get_json()['error'])
         job_id = client.post('/api/analyze', json=dict(base, templates=['RBF (ARD)', 'SVR (RBF ARD)'], targets=['Force'])).get_json()['id']
         for _ in range(600):
             job = client.get('/api/jobs/' + job_id).get_json()

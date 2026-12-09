@@ -264,13 +264,35 @@ def compare_histogram(rows, a, b):
                   'comparaison-histogramme')
 
 
-def compare_groups(groups, a, b, group_name):
+def compare_groups(groups, a, b, group_name, metric='RMSE'):
     labels = [str(g['g']) for g in groups]
-    fig_layout = layout(group_name, 'RMSE', barmode='group')
+    fig_layout = layout(group_name, metric, barmode='group')
     fig_layout['xaxis']['type'] = 'category'
     return figure([{'type': 'bar', 'x': labels, 'y': [g[k] for g in groups], 'name': name, 'marker': {'color': color},
-                    'customdata': [g['n'] for g in groups], 'hovertemplate': '%{x} · %{customdata} pts<br>RMSE %{y:.4g}<extra>' + name + '</extra>'}
+                    'customdata': [g['n'] for g in groups], 'hovertemplate': '%{x} · %{customdata} pts<br>' + metric + ' %{y:.4g}<extra>' + name + '</extra>'}
                    for k, name, color in (('a', a, BLUE), ('b', b, ORANGE))], fig_layout, 'comparaison-groupes')
+
+
+def class_heatmap(z, classes, x_label, y_label, color, name, hover):
+    fig_layout = layout(x_label, y_label, height=330)
+    fig_layout['xaxis'].update(type='category', side='bottom')
+    fig_layout['yaxis'].update(type='category', autorange='reversed')
+    fig_layout['annotations'] = [{'x': cx, 'y': cy, 'text': str(z[i][j]), 'showarrow': False,
+                                  'font': {'color': '#fff' if z[i][j] > .6 * max(max(r) for r in z) else '#1c2b43'}}
+                                 for i, cy in enumerate(classes) for j, cx in enumerate(classes) if z[i][j]]
+    return figure([{'type': 'heatmap', 'x': classes, 'y': classes, 'z': z, 'colorscale': [[0, '#f5f7fb'], [1, color]], 'showscale': False,
+                    'hovertemplate': hover + '<extra></extra>'}], fig_layout, name)
+
+
+def compare_confusion(rows, key, classes, label, target):
+    z = [[sum(r['y'] == cy and r[key] == cx for r in rows) for cx in classes] for cy in classes]
+    return class_heatmap(z, classes, f'Prédit par {label}', f'{target} réel', BLUE if key == 'a' else ORANGE, 'comparaison-confusion-' + key,
+                         'Réel %{y} · prédit %{x}<br>%{z} lignes')
+
+
+def compare_agreement(rows, classes, a, b):
+    z = [[sum(r['a'] == cy and r['b'] == cx for r in rows) for cx in classes] for cy in classes]
+    return class_heatmap(z, classes, b, a, TEAL, 'comparaison-accord', a + ' : %{y} · ' + b + ' : %{x}<br>%{z} lignes')
 
 
 def design_chart(traces, x_label, y_label, x_category, y_category):

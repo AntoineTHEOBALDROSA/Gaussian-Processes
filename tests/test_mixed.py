@@ -18,6 +18,7 @@ from acquisition import suggestions
 from excel_prediction import predict_workbook
 from report_export import make_report
 from test_exports import new_client, mutate_archive
+from templates import GP_BASE
 
 
 class MixedStudiesTests(unittest.TestCase):
@@ -26,7 +27,8 @@ class MixedStudiesTests(unittest.TestCase):
         x=np.linspace(-3,3,36)
         cls.frame=pd.DataFrame(dict(X=x,Z=np.cos(x),Matiere=['acier','alu']*18,
             Force=np.sin(x)+np.tile([.1,0],18),Etat=np.where(x<-1,'faible',np.where(x>1,'fort','moyen')),Rendement=x*x))
-        cls.options=dict(features=['X','Z','Matiere'],targets=['Force','Etat','Rendement'],target='Force',quality='quick',device='cpu')
+        # Noyaux GP seulement : classification GP réelle et archive .gpmodel d'ancien format (sans KRR/SVR/SVM).
+        cls.options=dict(features=['X','Z','Matiere'],targets=['Force','Etat','Rendement'],target='Force',quality='quick',device='cpu',templates=list(GP_BASE))
         cls.result,cls.csv,cls.model=run_study(cls.frame,cls.options,lambda *args:None)
         cls.dataset=describe(cls.frame,'mixte.csv','fixture')
         cls.job=dict(result=cls.result,csv=cls.csv,model=cls.model,dataset=cls.dataset,options=cls.options)
@@ -49,20 +51,23 @@ class MixedStudiesTests(unittest.TestCase):
         # 4 noyaux GP partout ; KRR et SVR (3 candidats) seulement pour les sorties numériques.
         for o in r['outputs']:
             self.assertEqual(sum(k['family']=='GP' for k in o['ranking']), 4)
-            self.assertEqual(len(o['ranking']), 4 if o['type']=='categorical' else 7)
+            self.assertEqual(len(o['ranking']), 4)
 
-    def test_krr_and_svr_baselines_for_numeric_outputs_only(self):
-        for output in self.result['outputs']:
-            if output['type']=='categorical':
-                self.assertNotIn('baselines',output); continue
-            self.assertEqual({b['name'] for b in output['baselines']},{'KRR (RBF ARD)','KRR (Matérn 3/2 ARD)','SVR (RBF ARD)'})
+    def test_krr_svr_and_svm_baselines_for_every_output(self):
+        options=dict(self.options); options.pop('templates')  # candidats par défaut : GP, KRR, SVR (SVM en classification)
+        result,csv,model=run_study(self.frame,options,lambda *args:None)
+        for output in result['outputs']:
+            categorical=output['type']=='categorical'
+            self.assertEqual({b['name'] for b in output['baselines']},
+                             {'KRR (RBF ARD)','KRR (Matérn 3/2 ARD)','SVM (RBF ARD)' if categorical else 'SVR (RBF ARD)'})
             for b in output['baselines']:
-                self.assertTrue(np.isfinite([b['score'],b['std'],b['rmse'],b['mae'],*b['params'].values()]).all())
+                tested=[b['log_loss'],b['accuracy']] if categorical else [b['rmse'],b['mae']]
+                self.assertTrue(np.isfinite([b['score'],b['std'],*tested,*b['params'].values()]).all())
                 self.assertEqual(len(b['lengths']),4)  # X, Z, Matiere = acier, Matiere = alu
-            self.assertEqual(output['kernel'],output['ranking'][0]['name'])  # le GP reste le modèle livré
-        opened,_,_=open_model(io.BytesIO(self.archive))
-        self.assertEqual(opened['result']['outputs'][0]['baselines'],self.result['outputs'][0]['baselines'])
-        self.assertTrue(make_report(self.job).startswith(b'%PDF'))
+            self.assertEqual(len(output['ranking']),7)
+            self.assertEqual(output['kernel'],output['ranking'][0]['name'])  # meilleur score de validation livré
+        job=dict(result=result,csv=csv,model=model,dataset=self.dataset,options=options)
+        self.assertTrue(make_report(job).startswith(b'%PDF'))
 
     def test_krr_leave_group_out_gradient_matches_finite_differences(self):
         from scipy.optimize import approx_fprime

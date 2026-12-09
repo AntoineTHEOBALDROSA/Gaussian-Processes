@@ -39,6 +39,8 @@ def save_bundle(job):
     for i, (target, entry) in enumerate(model.outputs.items()):
         prefix = f'models/{i}/'
         m = entry['model']
+        if getattr(m, 'uncertainty', True) is False:
+            raise ValueError('Un modèle KRR/SVR/SVM s’enregistre en ONNX uniquement.')
         state = dict(target=target, type=entry['type'])
         if entry['type'] == 'numeric':
             kernel, a = regression_state(m)

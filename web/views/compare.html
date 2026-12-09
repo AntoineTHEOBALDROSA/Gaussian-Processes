@@ -20,7 +20,7 @@
           <div class="row"><span class="m"><span class="sw s1"></span>{{ c.a }}</span><span class="v{% if k.best_a %} best{% endif %}">{{ k.va }}</span></div>
           <div class="row"><span class="m"><span class="sw s2"></span>{{ c.b }}</span><span class="v{% if k.best_b %} best{% endif %}">{{ k.vb }}</span></div>
           <div class="delta">{% if k.winner %}<b>{{ k.winner }}</b> {% endif %}{{ k.delta }}</div></div>{% endfor %}
-        <div class="card kpi wins"><div class="t">Point par point<span class="hint">qui est le plus proche</span></div>
+        <div class="card kpi wins"><div class="t">{{ c.kpis.wins_title or 'Point par point' }}<span class="hint">{{ c.kpis.wins_hint or 'qui est le plus proche' }}</span></div>
           <div class="row"><span class="m"><span class="sw s1"></span>{{ c.a }}</span><span class="v{% if c.kpis.best_wins == 'a' %} best{% endif %}">{{ c.kpis.wins_a }}</span></div>
           <div class="row"><span class="m"><span class="sw s2"></span>{{ c.b }}</span><span class="v{% if c.kpis.best_wins == 'b' %} best{% endif %}">{{ c.kpis.wins_b }}</span></div>
           <div class="winbar"><span style="flex:{{ c.kpis.share_a }}"></span><span style="flex:{{ c.kpis.share_b }}"></span></div></div>
@@ -29,23 +29,30 @@
       <form onsubmit="return false" data-on:change="@post('/ui/compare/update', {contentType: 'form'})">
         <div class="section-title">Graphiques</div>
         <div class="grid2">
+          {% if c.categorical %}
+          <div class="card"><h3>Matrice de confusion · {{ c.a }} <span class="sub">idéal : sur la diagonale</span></h3>{{ plot('cmp-conf-a', c.confusion_a, 'plot') }}</div>
+          <div class="card"><h3>Matrice de confusion · {{ c.b }} <span class="sub">idéal : sur la diagonale</span></h3>{{ plot('cmp-conf-b', c.confusion_b, 'plot') }}</div>
+          <div class="card"><h3>Accord entre les modèles <span class="sub">hors diagonale : désaccords</span></h3>{{ plot('cmp-agree', c.agreement, 'plot') }}</div>
+          <div class="card"><h3>Exactitude par <select id="cmp-grp" name="grp">{% for name in c.group_options %}<option{% if name == st.grp %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></h3>{{ plot('cmp-group', c.groups, 'plot') }}</div>
+          {% else %}
           <div class="card"><h3>Prédit vs réel <span class="sub">idéal : sur la diagonale</span></h3>{{ plot('cmp-parity', c.parity, 'plot') }}</div>
           <div class="card"><h3>Erreur (prédit − réel) en fonction de <select id="cmp-resx" name="resx">{% for name in c.numeric %}<option{% if name == st.resx %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></h3>{{ plot('cmp-res', c.residuals, 'plot') }}</div>
           <div class="card"><h3>Distribution des erreurs <span class="sub">prédit − réel</span></h3>{{ plot('cmp-hist', c.histogram, 'plot') }}</div>
           <div class="card"><h3>RMSE par <select id="cmp-grp" name="grp">{% for name in c.group_options %}<option{% if name == st.grp %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></h3>{{ plot('cmp-group', c.groups, 'plot') }}</div>
+          {% endif %}
         </div>
         <div class="section-title">Vue d’ensemble des jeux</div>
         <div class="card"><div class="tablewrap" style="max-height:none"><table class="data overview" id="cmp-overview">
-          <thead><tr><th>Jeu</th><th>Points</th><th class="th-group" colspan="2">RMSE</th><th class="th-group" colspan="2">MAE</th><th class="th-group" colspan="2">Erreur max</th><th class="th-group" colspan="2">R²</th><th>{{ c.a }} plus proche</th></tr>
-            <tr><th></th><th></th>{% for _ in range(4) %}<th><span class="sw s1"></span>{{ c.a }}</th><th><span class="sw s2"></span>{{ c.b }}</th>{% endfor %}<th></th></tr></thead>
-          <tbody>{% for o in c.overview %}<tr class="{{ 'sel' if o.index == st.cur }}" data-on:click="@post('/ui/compare/tab/{{ o.index }}')"><td>{{ o.label }}</td>{% if o.pairs %}<td class="n">{{ o.n }}</td>{% for va, vb, ba, bb in o.pairs %}<td class="n{% if ba %} best{% endif %}">{{ va }}</td><td class="n{% if bb %} best{% endif %}">{{ vb }}</td>{% endfor %}<td class="n">{{ o.wins }}</td>{% else %}<td class="n muted">0</td><td colspan="9" class="muted">—</td>{% endif %}</tr>{% endfor %}</tbody>
+          <thead><tr><th>Jeu</th><th>Points</th>{% for m in c.overview_metrics %}<th class="th-group" colspan="2">{{ m }}</th>{% endfor %}<th>{{ c.wins_label }}</th></tr>
+            <tr><th></th><th></th>{% for _ in c.overview_metrics %}<th><span class="sw s1"></span>{{ c.a }}</th><th><span class="sw s2"></span>{{ c.b }}</th>{% endfor %}<th></th></tr></thead>
+          <tbody>{% for o in c.overview %}<tr class="{{ 'sel' if o.index == st.cur }}" data-on:click="@post('/ui/compare/tab/{{ o.index }}')"><td>{{ o.label }}</td>{% if o.pairs %}<td class="n">{{ o.n }}</td>{% for va, vb, ba, bb in o.pairs %}<td class="n{% if ba %} best{% endif %}">{{ va }}</td><td class="n{% if bb %} best{% endif %}">{{ vb }}</td>{% endfor %}<td class="n">{{ o.wins }}</td>{% else %}<td class="n muted">0</td><td colspan="{{ 2 * c.overview_metrics | length + 1 }}" class="muted">—</td>{% endif %}</tr>{% endfor %}</tbody>
         </table></div></div>
         <div class="section-title">Points</div>
         <div class="card">
           <h3>Détail par point <span class="sub" id="cmp-pts-count">· {{ c.table.label }}</span><span class="right">Trier par <select id="cmp-sort" name="sort">{% for value, label in c.sorts %}<option value="{{ value }}"{% if value == st.sort %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></span></h3>
-          <div class="tablewrap" style="margin-top:12px"><table class="data" id="cmp-points"><thead><tr>{% for h in c.headers %}<th>{{ h }}</th>{% endfor %}<th>{{ c.y }}</th><th><span class="sw s1"></span>{{ c.a }}</th><th><span class="sw s2"></span>{{ c.b }}</th><th>Erreur {{ c.a }}</th><th>Erreur {{ c.b }}</th><th>Plus proche</th></tr></thead>
+          <div class="tablewrap" style="margin-top:12px"><table class="data" id="cmp-points"><thead><tr>{% for h in c.headers %}<th>{{ h }}</th>{% endfor %}<th>{{ c.y }}</th><th><span class="sw s1"></span>{{ c.a }}</th><th><span class="sw s2"></span>{{ c.b }}</th><th>{{ c.error_label }} {{ c.a }}</th><th>{{ c.error_label }} {{ c.b }}</th><th>{{ c.closer_label }}</th></tr></thead>
             <tbody>{% for p in c.points %}<tr>{% for v in p.cells %}<td class="n">{{ v }}</td>{% endfor %}<td class="n">{{ p.y }}</td><td class="n">{{ p.a }}</td><td class="n">{{ p.b }}</td><td class="n{% if p.closer == 'a' %} best{% endif %}">{{ p.ea }}</td><td class="n{% if p.closer == 'b' %} best{% endif %}">{{ p.eb }}</td>
-              <td>{% if p.closer == 'a' %}<span class="sw s1"></span>{{ c.a }}{% elif p.closer == 'b' %}<span class="sw s2"></span>{{ c.b }}{% else %}<span class="muted">égalité</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+              <td>{% if p.closer == 'a' %}<span class="sw s1"></span>{{ c.a }}{% elif p.closer == 'b' %}<span class="sw s2"></span>{{ c.b }}{% else %}<span class="muted">{{ c.tie_label }}</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
           <div class="foot"><span id="cmp-pts-info">{{ c.shown }} sur {{ c.total }} points affichés</span>{% if c.shown < c.total %}<button type="button" id="cmp-more" class="ghost" data-on:click="@post('/ui/compare/more')">Afficher plus</button>{% endif %}</div>
         </div>
       </form>

@@ -17,15 +17,18 @@ class ComparisonTests(unittest.TestCase):
         x = np.linspace(-2, 2, 30)
         cls.frame = pd.DataFrame({'X': x, 'Type': np.where(x > 0, 'b', 'a'), 'F': np.sin(x) + x * x + .01 * rng.randn(30),
                                   'Etat': np.where(x > 0, 'haut', 'bas')})
+        cls.frame['Etat calcul'] = np.where(x > .3, 'haut', 'bas')  # prédiction existante, fausse sur quelques lignes
         raw = cls.frame.to_csv(index=False).encode()
         cls.dataset = cls.client.post('/api/upload', data={'file': (io.BytesIO(raw), 'essais.csv')}).get_json()
         cls.gp = cls.train(['RBF (ARD)'], ['F', 'Etat'])
         cls.krr = cls.train(['KRR (RBF ARD)'], ['F'])
+        cls.train(['KRR (RBF ARD)'], ['Etat'])
         content = cls.client.get('/api/library').get_json()
         models = [m for m in content['models'] if m['dataset_ref'] == cls.dataset['id']]
         cls.gp_force = next(m['id'] for m in models if m['targets'] == ['F'] and m['outputs'][0]['family'] == 'GP')
-        cls.gp_etat = next(m['id'] for m in models if m['targets'] == ['Etat'])
-        cls.krr_force = next(m['id'] for m in models if m['outputs'][0]['family'] == 'KRR')
+        cls.gp_etat = next(m['id'] for m in models if m['targets'] == ['Etat'] and m['outputs'][0]['family'] == 'GP')
+        cls.krr_etat = next(m['id'] for m in models if m['targets'] == ['Etat'] and m['outputs'][0]['family'] == 'KRR')
+        cls.krr_force = next(m['id'] for m in models if m['targets'] == ['F'] and m['outputs'][0]['family'] == 'KRR')
 
     @classmethod
     def train(cls, templates, targets):
@@ -69,6 +72,31 @@ class ComparisonTests(unittest.TestCase):
         rec = full['recs'][4]
         point = self.client.post(f'/api/jobs/{self.krr["id"]}/predict', json=dict(values={'X': rec[1], 'Type': rec[2]})).get_json()
         self.assertAlmostEqual(rec[5], point['mean'], places=6)
+
+    def test_classification_outputs_compare_labels(self):
+        from web import compare_view
+        data = self.compare([self.gp_etat, self.krr_etat], 'Etat').get_json()
+        self.assertTrue(data['categorical'])
+        self.assertEqual(data['classes'], ['bas', 'haut'])
+        test, full = data['tables']
+        self.assertTrue(test['recs'])
+        self.assertEqual(len(full['recs']), len(self.frame))
+        for rec in full['recs']:
+            self.assertEqual(rec[3], self.frame['Etat'][rec[0] - 1])
+            self.assertIn(rec[4], data['classes'])
+        # Contre une colonne du fichier : toutes ses lignes comptent comme non vues.
+        column = self.compare([self.gp_etat, 'col:Etat calcul'], 'Etat').get_json()
+        self.assertEqual(column['b'], 'Etat calcul (fichier)')
+        self.assertEqual([r[5] for r in column['tables'][1]['recs']], list(self.frame['Etat calcul']))
+        state = compare_view.new(dict(id=self.dataset['id'], filename='essais.csv'), 'Etat', [], [self.gp_etat, 'col:Etat calcul'], column)
+        state['cur'] = 1
+        shown = compare_view.view(state)
+        errors = sum(self.frame['Etat calcul'] != self.frame['Etat'])
+        self.assertTrue(shown['categorical'])
+        self.assertEqual(shown['kpis']['cards'][2]['vb'], str(errors))
+        self.assertEqual(shown['overview'][1]['pairs'][2][1], str(errors))
+        self.assertEqual(shown['overview_metrics'], ['Exactitude', 'F1 macro', 'Erreurs'])
+        self.assertTrue(self.compare([self.gp_etat, self.gp_force], 'Etat').status_code == 400)
 
     def test_rejects_bad_requests(self):
         cases = [([self.gp_force, self.gp_force], 'deux modèles différents'),

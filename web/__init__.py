@@ -256,29 +256,19 @@ def register_ui(app, core):
         return json.dumps({n: c for n, c in s.config.items() if c['role'] in ('input', 'output')}, sort_keys=True)
 
     def link_predictions(s):
-        """Une prédiction existante suit le type de sa sortie ; sans sortie valide, elle prend la première sortie (ou redevient ignorée)."""
+        """Une prédiction existante suit le type de sa sortie. Nouvellement marquée, elle prend la sortie la plus proche
+        (nom, puis type) ; si la sortie qu'elle prédisait n'en est plus une, elle redevient ignorée."""
         outputs = [n for n, c in s.config.items() if c['role'] == 'output']
         for name, current in s.config.items():
             if current['role'] != 'prediction':
                 current.pop('of', None)
-            elif not outputs:
+            elif not outputs or (current.get('of') is not None and current['of'] not in outputs):
                 current['role'] = 'ignore'
                 current.pop('of', None)
             else:
                 if current.get('of') not in outputs:  # YAnalyt -> Y, ModeAnalyt -> MODE ; sinon même type
                     current['of'] = max(outputs, key=lambda o: (name.lower().startswith(o.lower()) * len(o), s.config[o]['type'] == current['type']))
                 current['type'] = s.config[current['of']]['type']
-
-    @post('/ui/config/inputs/<mode>')
-    def inputs(s, mode):
-        idle()
-        for current in s.config.values():
-            if mode == 'all' and current['role'] == 'ignore':
-                current['role'] = 'input'
-            elif mode == 'none' and current['role'] == 'input':
-                current['role'] = 'ignore'
-        core.save_roles(s.dataset_id, s.config)
-        configuration_changed(s)
 
     @post('/ui/templates/<preset>')
     def template_preset(s, preset):

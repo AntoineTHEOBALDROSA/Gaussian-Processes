@@ -43,11 +43,17 @@ def rows(state, table):
     iy, ia, ib = (header.index(state['data'][k]) for k in ('y', 'a', 'b'))
     active = [(header.index(k), v) for k, v in state['filters'].items() if v != '' and k in header]
     out = []
+    categorical = state['data'].get('categorical')
     for k, record in enumerate(table['recs']):
         y, a, b = record[iy], record[ia], record[ib]
-        if not all(isinstance(v, (int, float)) for v in (y, a, b)) or any(str(record[i]) != v for i, v in active):
+        if any(str(record[i]) != v for i, v in active):
             continue
-        out.append(dict(k=k, r=record, y=y, a=a, b=b, ea=a - y, eb=b - y, label=f'Ligne {record[0]}'))
+        if categorical:
+            if None in (y, a, b):
+                continue
+            out.append(dict(k=k, r=record, y=y, a=a, b=b, ea=a != y, eb=b != y, label=f'Ligne {record[0]}'))
+        elif all(isinstance(v, (int, float)) for v in (y, a, b)):
+            out.append(dict(k=k, r=record, y=y, a=a, b=b, ea=a - y, eb=b - y, label=f'Ligne {record[0]}'))
     return out
 
 
@@ -95,6 +101,93 @@ def kpis(points, a, b):
     total = wins_a + wins_b or 1
     return dict(cards=cards, wins_a=percent(100 * wins_a / len(points), 0), wins_b=percent(100 * wins_b / len(points), 0),
                 best_wins='a' if wins_a > wins_b else 'b' if wins_b > wins_a else None, share_a=wins_a / total, share_b=wins_b / total)
+
+
+CLASS_SORTS = [('ea', 'Erreurs du modèle 1 d’abord'), ('eb', 'Erreurs du modèle 2 d’abord'),
+               ('diff', 'Désaccords entre modèles d’abord'), ('id', 'Ordre du fichier')]
+
+
+def class_metrics(y, p):
+    """Exactitude (%), F1 macro sur les classes vues (réelles ou prédites), nombre d'erreurs."""
+    n = len(y)
+    if not n:
+        return None
+    f1 = []
+    for c in sorted(set(y) | set(p)):
+        tp = sum(a == c and b == c for a, b in zip(y, p))
+        fp, fn = sum(b == c and a != c for a, b in zip(y, p)), sum(a == c and b != c for a, b in zip(y, p))
+        f1.append(2 * tp / (2 * tp + fp + fn) if tp + fp + fn else 0)
+    errors = sum(a != b for a, b in zip(y, p))
+    return dict(n=n, accuracy=100 * (n - errors) / n, f1=sum(f1) / len(f1), errors=errors)
+
+
+def class_kpis(points, a, b):
+    if not points:
+        return None
+    y = [p['y'] for p in points]
+    ma, mb = class_metrics(y, [p['a'] for p in points]), class_metrics(y, [p['b'] for p in points])
+    cards = []
+    for label, key, hint, high, text in (('Exactitude', 'accuracy', 'plus haut = mieux', True, lambda v: percent(v, 1)),
+                                         ('F1 macro', 'f1', 'moyenne sur les classes', True, lambda v: sci(v, 3)),
+                                         ('Erreurs', 'errors', 'lignes mal classées', False, str)):
+        va, vb = ma[key], mb[key]
+        best_a, best_b = (va > vb, vb > va) if high else (va < vb, vb < va)
+        if va == vb:
+            delta = (None, 'Égalité')
+        elif key == 'accuracy':
+            delta = (a if best_a else b, f'+{sci(abs(va - vb), 3)} points')
+        elif key == 'errors':
+            delta = (a if best_a else b, f'{abs(va - vb)} erreur{"s" if abs(va - vb) > 1 else ""} de moins')
+        else:
+            delta = (a if best_a else b, '+' + sci(abs(va - vb), 3))
+        cards.append(dict(label=label, hint=hint, va=text(va), vb=text(vb), best_a=best_a, best_b=best_b, winner=delta[0], delta=delta[1]))
+    only_a = sum(not p['ea'] and p['eb'] for p in points)
+    only_b = sum(not p['eb'] and p['ea'] for p in points)
+    total = only_a + only_b or 1
+    agree = sum(p['a'] == p['b'] for p in points)
+    return dict(cards=cards, wins_title='Seul juste', wins_hint=f'accord des modèles : {percent(100 * agree / len(points), 0)}',
+                wins_a=str(only_a), wins_b=str(only_b), best_wins='a' if only_a > only_b else 'b' if only_b > only_a else None,
+                share_a=only_a / total, share_b=only_b / total)
+
+
+def class_overview(state):
+    out = []
+    for i, table in enumerate(state['data']['tables']):
+        points = rows(state, table)
+        if not points:
+            out.append(dict(index=i, label=table['label'], n=0, pairs=None))
+            continue
+        y = [p['y'] for p in points]
+        ma, mb = class_metrics(y, [p['a'] for p in points]), class_metrics(y, [p['b'] for p in points])
+        pairs = [(percent(ma['accuracy'], 1), percent(mb['accuracy'], 1), ma['accuracy'] > mb['accuracy'], mb['accuracy'] > ma['accuracy']),
+                 (sci(ma['f1'], 3), sci(mb['f1'], 3), ma['f1'] > mb['f1'], mb['f1'] > ma['f1']),
+                 (str(ma['errors']), str(mb['errors']), ma['errors'] < mb['errors'], mb['errors'] < ma['errors'])]
+        out.append(dict(index=i, label=table['label'], n=len(points), pairs=pairs,
+                        wins=str(sum(not p['ea'] and p['eb'] for p in points))))
+    return out
+
+
+def class_groups(state, table, points):
+    options, _ = groups(state, table, [])
+    gi = table['header'].index(state['grp']) if state['grp'] in table['header'] else -1
+    buckets = {}
+    for p in points:
+        buckets.setdefault(p['r'][gi] if gi >= 0 else 'Tous', []).append(p)
+    keys = sorted(buckets, key=lambda g: (not isinstance(g, (int, float)), g if isinstance(g, (int, float)) else str(g)))
+    return options, [dict(g=g, n=len(buckets[g]), a=100 * sum(not p['ea'] for p in buckets[g]) / len(buckets[g]),
+                          b=100 * sum(not p['eb'] for p in buckets[g]) / len(buckets[g])) for g in keys]
+
+
+def class_points_table(state, table, points):
+    order = {'ea': lambda p: (not p['ea'], p['r'][0]), 'eb': lambda p: (not p['eb'], p['r'][0]),
+             'diff': lambda p: (p['a'] == p['b'], p['r'][0]), 'id': lambda p: p['r'][0]}[state['sort']]
+    shown = sorted(points, key=order)[:state['limit']]
+    excluded = {state['data'][k] for k in ('y', 'a', 'b')}
+    others = [i for i, name in enumerate(table['header']) if name not in excluded]
+    out = [dict(cells=[cell(p['r'][i]) for i in others], y=p['y'], a=p['a'], b=p['b'], ea='✗ faux' if p['ea'] else '✓ juste',
+                eb='✗ faux' if p['eb'] else '✓ juste', closer='a' if p['eb'] and not p['ea'] else 'b' if p['ea'] and not p['eb'] else None)
+           for p in shown]
+    return [table['header'][i] for i in others], out
 
 
 def overview(state):
@@ -157,6 +250,21 @@ def view(state):
         values = {r[i] for t in data['tables'] if name in t['header'] for i in [t['header'].index(name)] for r in t['recs']} - {None}
         values = sorted(values, key=lambda v: (not isinstance(v, (int, float)), v if isinstance(v, (int, float)) else str(v)))
         filters.append(dict(name=name, values=[str(v) for v in values], current=state['filters'].get(name, '')))
+    if data.get('categorical'):
+        group_options, group_data = class_groups(state, table, points)
+        headers, point_rows = class_points_table(state, table, points)
+        classes = data['classes']
+        return dict(
+            categorical=True, tabs=[dict(index=i, label=t['label'], n=len(rows(state, t))) for i, t in enumerate(data['tables'])],
+            table=table, notes=[table['note'], *data['notes']], filters=filters, any_filter=any(state['filters'].values()),
+            kpis=class_kpis(points, a, b), a=a, b=b, y=data['y'], group_options=group_options,
+            confusion_a=charts.encode(charts.compare_confusion(points, 'a', classes, a, data['y'])),
+            confusion_b=charts.encode(charts.compare_confusion(points, 'b', classes, b, data['y'])),
+            agreement=charts.encode(charts.compare_agreement(points, classes, a, b)),
+            groups=charts.encode(charts.compare_groups(group_data, a, b, '' if state['grp'] == '(aucun)' else state['grp'], 'Exactitude (%)')),
+            overview=class_overview(state), overview_metrics=['Exactitude', 'F1 macro', 'Erreurs'], wins_label=f'{a} seul juste',
+            headers=headers, points=point_rows, total=len(points), shown=min(state['limit'], len(points)), sorts=CLASS_SORTS,
+            error_label='Résultat', closer_label='Seul juste', tie_label='—')
     numeric = numeric_columns(state, table)
     if state['resx'] not in numeric:
         state['resx'] = data['y']
@@ -172,8 +280,9 @@ def view(state):
         residuals=charts.encode(charts.compare_residuals(with_x, a, b, state['resx'], [p['r'][ix] for p in with_x])),
         histogram=charts.encode(charts.compare_histogram(points, a, b)),
         groups=charts.encode(charts.compare_groups(group_data, a, b, '' if state['grp'] == '(aucun)' else state['grp'])),
-        overview=overview(state), headers=headers, points=point_rows, total=len(points), shown=min(state['limit'], len(points)),
-        sorts=SORTS)
+        overview=overview(state), overview_metrics=['RMSE', 'MAE', 'Erreur max', 'R²'], wins_label=f'{a} plus proche',
+        headers=headers, points=point_rows, total=len(points), shown=min(state['limit'], len(points)),
+        sorts=SORTS, error_label='Erreur', closer_label='Plus proche', tie_label='égalité')
 
 
 def update(state, form):

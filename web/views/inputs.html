@@ -1,15 +1,12 @@
 {% from 'macros.html' import options %}
 <aside id="input-panel" class="panel input-panel">
-  <div class="section-heading"><span class="section-number">01</span><h2>Vos données</h2></div>
   {% if dataset %}
   <div id="file-summary" class="file-summary"><div class="file-icon">{{ file_kind }}</div><div><strong id="file-name">{{ file_name }}</strong><small id="file-meta">{{ file_meta }}</small></div>{% if not trained %}<button id="clear-file" class="icon-button" type="button" aria-label="Retirer le fichier"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/clear')">×</button>{% endif %}</div>
   {% endif %}
   {% if dataset and step == 2 %}{% set c = config %}
   <form id="config" onsubmit="return false" data-on:change="evt.target.matches('[data-local]') || @post('/ui/config', {contentType: 'form'})" data-signals:_search="''">
-    <div class="divider"></div><div class="section-heading"><span class="section-number">02</span><h2>Votre modèle</h2></div>
-    <p class="note">Choisissez les entrées et sorties du modèle, ainsi que leurs types.</p>
-    <label class="field-label" for="variable-search">Variables du fichier</label><input id="variable-search" type="search" placeholder="Rechercher une colonne…" data-local data-bind:_search>
-    <div class="variable-actions"><button id="all-inputs" type="button" class="text-button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/config/inputs/all')">Toutes les autres en entrée</button><button id="clear-inputs" type="button" class="text-button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/config/inputs/none')">Retirer les entrées</button></div>
+    <div class="divider"></div>
+    <input id="variable-search" type="search" placeholder="Rechercher une colonne…" aria-label="Rechercher une colonne" data-local data-bind:_search>
     <div id="selection-count" class="selection-count" role="status">{{ c.count }}</div>
     <div id="variables" class="variable-list" role="group" aria-label="Rôle et type de chaque colonne">
       {% for v in c.variables %}

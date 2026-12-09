@@ -3,7 +3,9 @@
 Chaque template sélectionné est évalué par la même validation croisée ; le
 meilleur score de validation est livré, quelle que soit sa famille :
 - GP : régression ou classification, avec incertitude ;
-- KRR et SVR : régression seulement, sans incertitude (prédiction ponctuelle).
+- KRR et SVR : sans incertitude (prédiction ponctuelle) ; pour une sortie
+  catégorielle, KRR un contre tous et SVM classifieur (point_classes.py), avec
+  probabilités calibrées par température.
 """
 from baselines import KRR_KERNELS, SVR_NAME
 from structure import is_structure
@@ -19,6 +21,7 @@ CATALOG = ([dict(name=n, family='GP', group='base') for n in GP_BASE]
            + [dict(name=n, family='KRR', group='base') for n in KRR_KERNELS.values()]
            + [dict(name=SVR_NAME, family='SVR', group='base')])
 FAMILIES = {entry['name']: entry['family'] for entry in CATALOG}
+FAMILIES['SVM (RBF ARD)'] = 'SVM'  # « SVR (RBF ARD) » appliqué à une sortie catégorielle
 
 
 def family(name):
@@ -44,9 +47,4 @@ def normalize_templates(options, types=None):
     options['kernel_search'] = 'extended' if any(n in GP_EXTENDED for n in ordered) else 'base'
     if STRUCTURE in ordered and options.get('device', 'cpu') != 'cpu':
         raise ValueError('La recherche de structure composée nécessite le CPU.')
-    if types is not None:
-        categorical = [t for t in options.get('targets', []) if types.get(t) == 'categorical']
-        if categorical and not any(family(n) == 'GP' for n in ordered):
-            raise ValueError('Les sorties catégorielles (' + ', '.join(categorical) + ') demandent au moins un noyau GP : '
-                             'KRR et SVR ne font que de la régression.')
     return ordered

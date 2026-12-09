@@ -15,6 +15,7 @@ from bundle_io import regression_state
 from model_io import save_model
 from models import GPRWrapper, noyaux_candidats
 from study import run_study
+from templates import GP_BASE
 from test_library import client_for
 
 
@@ -37,8 +38,9 @@ class OnnxExportTests(unittest.TestCase):
         cls.frame = pd.DataFrame(dict(X=x, Z=z, Matiere=np.resize(['acier', 'alu', 'bois'], 45),
                                       Force=np.sin(x) + z + .01 * rng.randn(45), Etat=np.where(x < 0, 'bas', 'haut'),
                                       Classe=np.resize(['a', 'b', 'c'], 45), Note=np.arange(45)))
+        # Noyaux GP seulement : ces tests portent sur les graphes GP et l'ancien format .gpmodel.
         cls.options = dict(features=['X', 'Z', 'Matiere'], targets=['Force', 'Etat', 'Classe'], target='Force',
-                           quality='quick', device='cpu',
+                           quality='quick', device='cpu', templates=list(GP_BASE),
                            column_types={'Matiere': 'categorical', 'Etat': 'categorical', 'Classe': 'categorical'})
         cls.result, cls.csv, cls.model = run_study(cls.frame, cls.options, lambda *a: None)
         cls.job = dict(result=cls.result, csv=cls.csv, model=cls.model, options=cls.options,

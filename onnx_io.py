@@ -237,6 +237,29 @@ def classification_graph(schema, model, with_variance=True):
                                            variance_included=with_variance)
 
 
+def point_classification_graph(schema, model):
+    """KRR/SVM de classification : probabilités = softmax(T · (k(z, X) · coefficients + intercept))."""
+    from model_io import encode_kernel
+    g = Graph()
+    inputs, encoded = encode_inputs(g, schema)
+    a = model.arrays
+    Z = g.op('Div', [g.op('Sub', [encoded, g.tensor(a['input_mean'], PREFIX + 'input_mean')]), g.tensor(a['input_scale'], PREFIX + 'input_scale')])
+    desc = encode_kernel(model.kernel)
+    cross, _ = kernel_graph(g, desc, Z, g.tensor(a['x_train'], PREFIX + 'x_train'), False)
+    scores = g.op('Add', [g.op('MatMul', [cross, g.tensor(a['coefficients'], PREFIX + 'coefficients')]),
+                          g.tensor(model.intercept, PREFIX + 'intercept')])
+    names = output_names(schema, ['probabilities', 'label'])
+    soft = g.op('Softmax', [g.op('Mul', [scores, g.tensor(model.temperature)])], axis=1)
+    clipped = g.op('Max', [soft, g.tensor(1e-12)])
+    g.op('Div', [clipped, g.sum_rows(clipped)], [names['probabilities']])
+    index = g.op('ArgMax', [names['probabilities']], axis=1, keepdims=0)
+    g.op('Gather', [g.tensor(model.classes, dtype=object), index], [names['label']], axis=0)
+    outputs = [helper.make_tensor_value_info(names['probabilities'], TensorProto.DOUBLE, ['N', len(model.classes)]),
+               helper.make_tensor_value_info(names['label'], TensorProto.STRING, ['N'])]
+    return g, inputs, outputs, names, dict(type='categorical', classes=list(model.classes), kernel=desc, family=model.family,
+                                           template=model.name, hyper=model.hyper, temperature=model.temperature)
+
+
 # ------------------------------------------------------- résultats par sortie
 def output_keys(result):
     return set().union(*(o.keys() for o in result['outputs']))
@@ -311,7 +334,13 @@ def build_model(job, target):
               for e in bundle.encoder.schema]
     entry = bundle.outputs[target]
     point = getattr(entry['model'], 'uncertainty', True) is False
-    if point:  # KRR / SVR : même graphe, sans écart-type
+    if point and entry['type'] == 'categorical':  # KRR / SVM de classification
+        m = entry['model']
+        g, inputs, outputs, names, model_state = point_classification_graph(schema, m)
+        description = (f'Classification {m.family} ({m.name}) de « {target} ». Sorties : {names["probabilities"]} '
+                       f'(probabilités calibrées par température, classes dans l’ordre de gp.classes), {names["label"]} (classe prédite).')
+        points = len(m.arrays['x_train'])
+    elif point:  # KRR / SVR : même graphe, sans écart-type
         m = entry['model']
         state = dict(kernel=m.kernel, y_mean=m.y_mean, y_std=m.y_std, intercept=m.intercept)
         g, inputs, outputs, names, model_state = regression_graph(schema, state, m.arrays, False)
@@ -405,6 +434,7 @@ def open_onnx(raw):
     from bundle_io import regression_cholesky, classification_cholesky
     from fitting import MAX_POINTS
     from baselines import PointModel, hyper_from_json, NAMES as BASELINE_NAMES
+    import point_classes
     try:
         model = onnx.load_model_from_string(decompress(raw))
         props = {p.key: p.value for p in model.metadata_props}
@@ -453,6 +483,23 @@ def open_onnx(raw):
                     count = None  # vecteurs supports seulement : pas un point par observation
             else:
                 raise ValueError('Famille de modèle inconnue.')
+        elif state.get('type') == 'categorical' and state.get('family') in ('KRR', 'SVM'):
+            classes = state.get('classes')
+            if (not isinstance(classes, list) or len(classes) < 2 or len(set(classes)) != len(classes) or any(not isinstance(c, str) for c in classes)
+                    or state.get('template') not in point_classes.NAMES or (state['template'] == point_classes.SVM_NAME) != (state['family'] == 'SVM')):
+                raise ValueError('Modèle de classification KRR/SVM invalide.')
+            arrays = dict(input_mean=input_mean, input_scale=input_scale,
+                          x_train=_array(initializers, PREFIX + 'x_train', 2), coefficients=_array(initializers, PREFIX + 'coefficients', 2))
+            intercept = _array(initializers, PREFIX + 'intercept', 1)
+            count, dim = arrays['x_train'].shape
+            if (dim != len(encoded) or not 1 <= count <= MAX_POINTS or arrays['coefficients'].shape != (count, len(classes))
+                    or intercept.shape != (len(classes),) or not np.isfinite(intercept).all()):
+                raise ValueError('Modèle de classification KRR/SVM invalide.')
+            hyper = point_classes.hyper_from_json(state['template'], state['hyper'], dim)
+            fitted = point_classes.PointClassifier(state['template'], state['hyper'], decode_kernel(state['kernel'], dim), arrays,
+                                                   intercept, hyper['temperature'], classes)
+            if state['family'] == 'SVM':
+                count = None  # sous-échantillon possible : pas un point par observation
         elif state.get('type') == 'categorical':
             classes, binaries = state.get('classes'), state.get('binaries')
             if (not isinstance(classes, list) or len(classes) < 2 or len(set(classes)) != len(classes) or any(not isinstance(c, str) for c in classes)

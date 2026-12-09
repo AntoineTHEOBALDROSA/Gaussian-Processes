@@ -217,10 +217,14 @@ def make_report(job):
         heading('Comparaison des modèles candidats et paramètres',1)
         table(['Modèle',o.get('score_name','RMSE')+' CV','Écart-type','Durée (s)','Alertes'],[[r.get('family','GP')+' · '+r['name'],r.get('score',r.get('rmse')),r['std'],r['seconds'],r.get('warnings',0)] for r in o['ranking']])
         if o.get('baselines'):
-            story.append(paragraph('KRR et SVR à noyaux ARD (une longueur par entrée encodée), sur les mêmes plis et le même test réservé. Le meilleur score de validation croisée est livré, quelle que soit la famille.'))
+            classifying=o.get('type')=='categorical'
+            story.append(paragraph(('KRR (un contre tous) et SVM à noyaux ARD, probabilités par softmax à température ajustée hors pli'
+                                    if classifying else 'KRR et SVR à noyaux ARD')+' (une longueur par entrée encodée), sur les mêmes plis et le même test réservé. Le meilleur score de validation croisée est livré, quelle que soit la famille.'))
+            tested=(lambda m:[m.get('accuracy'),m.get('log_loss')]) if classifying else (lambda m:[m.get('rmse'),m.get('mae')])
             gp=next((r for r in o['ranking'] if r.get('family','GP')=='GP'),None)
-            rows=[['GP · '+gp['name'],gp.get('score',gp.get('rmse')),gp['std'],o['metrics']['rmse'],o['metrics']['mae']]] if gp and family=='GP' and gp['name']==o['kernel'] else []
-            table(['Modèle','RMSE CV','Écart-type','RMSE test','MAE test'],rows+[[b['name'],b['score'],b['std'],b['rmse'],b['mae']] for b in o['baselines']])
+            rows=[['GP · '+gp['name'],gp.get('score',gp.get('rmse')),gp['std'],*tested(o['metrics'])]] if gp and family=='GP' and gp['name']==o['kernel'] else []
+            table(['Modèle',o.get('score_name','RMSE')+' CV','Écart-type',*(['Exactitude test (%)','Log-loss test'] if classifying else ['RMSE test','MAE test'])],
+                  rows+[[b['name'],b['score'],b['std'],*tested(b)] for b in o['baselines']])
         story.append(paragraph(o['optimized_kernel']))
         if o.get('bound_diagnostics'):
             table(['Paramètre','Valeur','Minimum','Maximum','Position'],[[r['name'],r['value'],r['lower'],r['upper'],r['hit'] or 'Dans les bornes'] for r in o['bound_diagnostics']])
