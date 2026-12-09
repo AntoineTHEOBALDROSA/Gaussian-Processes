@@ -135,6 +135,16 @@ class Library:
             self._write_meta(kind, meta)
         return meta
 
+    def link(self, model_id, dataset_id, linked=True):
+        """Associe (ou dissocie) un modèle et un autre jeu de données : il apparaît dans ses résultats enregistrés."""
+        self.meta('datasets', dataset_id)
+        with self.lock:
+            meta = self.meta('models', model_id)
+            others = [d for d in meta.get('linked_datasets', []) if d != dataset_id]
+            meta['linked_datasets'] = others + [dataset_id] if linked else others
+            self._write_meta('models', meta)
+        return meta
+
     def rename(self, kind, item_id, name):
         if not isinstance(name, str) or not name.strip():
             raise ValueError('Donnez un nom non vide.')
@@ -170,8 +180,10 @@ def model_summary(job, source):
     targets = result.get('targets') or [result['target']]
     # Jeu de données d'origine dans la bibliothèque, conservé à travers « Ajouter des résultats » et la réouverture.
     origin = job.get('library_dataset') or dataset.get('id')
+    relaunched = job.get('options', {}).get('relaunched_from')
     return dict(name=f"{stem} · {', '.join(targets)}", source=source, dataset=dataset.get('filename'),
                 dataset_id=origin, targets=targets, features=result['features'],
+                **(dict(relaunched_from=relaunched) if relaunched else {}),
                 kernels=[o.get('kernel') for o in outputs], score=score,
                 points=result.get('model_count') or result.get('train_count'), **result_digest(result))
 
@@ -192,6 +204,7 @@ def link_models(content):
     """Rattache chaque modèle à son jeu de données de la bibliothèque (dataset_ref) et compte les modèles par jeu.
 
     Identifiant d'origine d'abord ; à défaut (anciennes entrées, fichiers ouverts), même nom de fichier s'il est unique.
+    linked : autres jeux de données auxquels l'utilisateur a associé le modèle.
     """
     datasets = {d['id']: d for d in content['datasets']}
     for model in content['models']:
@@ -200,6 +213,7 @@ def link_models(content):
             same = [d['id'] for d in content['datasets'] if d.get('filename') == model['dataset']]
             ref = same[0] if len(same) == 1 else None
         model['dataset_ref'] = ref
+        model['linked'] = [d for d in model.get('linked_datasets', []) if d in datasets and d != ref]
     for dataset in content['datasets']:
-        dataset['models'] = sum(m['dataset_ref'] == dataset['id'] for m in content['models'])
+        dataset['models'] = sum(m['dataset_ref'] == dataset['id'] or dataset['id'] in m['linked'] for m in content['models'])
     return content

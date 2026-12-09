@@ -10,9 +10,9 @@ import uuid
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
-from templates import CATALOG, GP_BASE, GP_EXTENDED, BASELINES
+from templates import CATALOG, GP_BASE, GP_EXTENDED, BASELINES, STRUCTURE
 
-TEMPLATE_PRESETS = {'default': GP_BASE + BASELINES, 'all': [e['name'] for e in CATALOG], 'gp': GP_BASE}
+TEMPLATE_PRESETS = {'default': GP_BASE + BASELINES, 'all': [e['name'] for e in CATALOG], 'gp': GP_BASE, 'structure': [STRUCTURE]}
 MAX_SESSIONS = 50
 
 
@@ -92,12 +92,25 @@ def forget_result(s):
 
 
 def set_dataset(s, metadata):
-    """Nouveau fichier : rôles proposés (sortie = dernière colonne ou F, entrées = les autres sauf identifiants)."""
+    """Fichier ouvert : rôles enregistrés avec lui, sinon proposés (sortie = dernière colonne ou F, entrées = les autres sauf identifiants)."""
     forget_result(s)
     s.dataset_id, s.error, s.note, s.input_tab, s.compare, s.table_top = metadata['id'], '', '', 'table', None, 0
-    s.config = {c['name']: {'role': 'output' if c['name'] == metadata['target'] else 'input' if c['name'] in metadata['features'] else 'ignore',
+    s.config = {c['name']: {'role': 'output' if c['name'] in metadata['targets'] else 'input' if c['name'] in metadata['features'] else 'ignore',
                             'type': c.get('type') or ('numeric' if c.get('numeric') else 'categorical')} for c in metadata['columns']}
+    keep_predictions(s, metadata)
     s.step = 2
+
+
+def keep_predictions(s, metadata):
+    """Colonnes que l'utilisateur a désignées comme prédiction existante d'une sortie (méthode analytique, autre modèle…)."""
+    for name, target in (metadata.get('predictions') or {}).items():
+        if s.config.get(name, {}).get('role') == 'ignore' and s.config.get(target, {}).get('role') == 'output':
+            s.config[name].update(role='prediction', of=target, type=s.config[target]['type'])
+
+
+def predictions(s, target=None):
+    """{colonne: sortie prédite} des prédictions existantes, éventuellement pour une seule sortie."""
+    return {name: c['of'] for name, c in s.config.items() if c['role'] == 'prediction' and (target is None or c['of'] == target)}
 
 
 def apply_configuration(s, metadata, options):
@@ -106,6 +119,7 @@ def apply_configuration(s, metadata, options):
     s.config = {c['name']: {'role': 'output' if c['name'] in outputs else 'input' if c['name'] in options['features'] else 'ignore',
                             'type': column_types.get(c['name']) or c.get('type') or ('numeric' if c.get('numeric') else 'categorical')}
                 for c in metadata['columns']}
+    keep_predictions(s, metadata)
     s.quality, s.device = options.get('quality', 'standard'), options.get('device', 'cpu')
     s.templates = templates_from_options(options)
     s.kernel_bounds = options.get('kernel_bounds') or ({'length': options['length_bounds']} if options.get('length_bounds') else None)

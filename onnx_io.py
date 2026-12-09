@@ -116,6 +116,14 @@ def kernel_graph(g, desc, A, B, need_diag):
         inner = kernel_graph(g, desc['kernel'], A, B, need_diag)
         power = g.tensor(float(desc['exponent']))
         return g.op('Pow', [inner[0], power]), (g.op('Pow', [inner[1], power]) if need_diag else None)
+    if kind == 'Projection':  # noyau d'une entrée : colonnes sélectionnées dans A et B
+        columns = g.tensor(desc['columns'], dtype=np.int64)
+        return kernel_graph(g, desc['kernel'], g.op('Gather', [A, columns], axis=1), g.op('Gather', [B, columns], axis=1), need_diag)
+    if kind == 'ExpSineSquared':  # exp(-2 sin²(π d / p) / ℓ²)
+        d = g.op('Sqrt', [_scaled_sqdist(g, A, B, np.ones(1))])
+        s = g.op('Sin', [g.op('Mul', [d, g.tensor(math.pi / float(desc['periodicity']))])])
+        k = g.op('Exp', [g.op('Mul', [g.op('Mul', [s, s]), g.tensor(-2. / float(desc['length_scale']) ** 2)])])
+        return k, (g.tensor(1.) if need_diag else None)
     if kind == 'ConstantKernel':
         value = g.tensor(float(desc['value']))
         return value, value

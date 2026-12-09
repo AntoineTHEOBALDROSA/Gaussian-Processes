@@ -16,8 +16,8 @@ from jinja2 import FileSystemLoader
 
 from excel_prediction import inspect_sheet
 from . import compare_view, kernel, learning, planner, view
-from .state import (Sessions, TEMPLATE_PRESETS, apply_configuration, configuration_changed, features, forget_result, reset,
-                    set_dataset, show_result, targets, types)
+from .state import (Sessions, TEMPLATE_PRESETS, apply_configuration, configuration_changed, features, forget_result, predictions,
+                    reset, set_dataset, show_result, targets, types)
 
 COOKIE = 'gp_ui'
 MODEL_SUFFIXES = ('.onnx.zst', '.onnx', '.zst', '.gpmodel')
@@ -226,13 +226,17 @@ def register_ui(app, core):
         idle()
         metadata = dataset(s)
         form = request.form
-        before = (json.dumps(s.config, sort_keys=True), s.quality, s.device, list(s.templates), s.search_points)
+        saved = json.dumps(s.config, sort_keys=True)
+        before = (analysis_columns(s), s.quality, s.device, list(s.templates), s.search_points)
         for i, column in enumerate(metadata['columns']):
             current = s.config[column['name']]
-            if form.get(f'role-{i}') in ('ignore', 'input', 'output'):
+            if form.get(f'role-{i}') in ('ignore', 'input', 'output', 'prediction'):
                 current['role'] = form[f'role-{i}']
             if form.get(f'type-{i}') in ('numeric', 'categorical'):
                 current['type'] = form[f'type-{i}']
+            if form.get(f'of-{i}'):
+                current['of'] = form[f'of-{i}']
+        link_predictions(s)
         if form.get('quality') in ('quick', 'standard'):
             s.quality = form['quality']
         if form.get('device') in ('cpu', 'cuda'):
@@ -243,17 +247,37 @@ def register_ui(app, core):
         text = form.get('search_points', '').strip()
         if text:
             s.search_points = int(text) if text.isdigit() else s.search_points
-        if (json.dumps(s.config, sort_keys=True), s.quality, s.device, list(s.templates), s.search_points) != before:
-            configuration_changed(s)
+        if json.dumps(s.config, sort_keys=True) != saved:
+            core.save_roles(s.dataset_id, s.config)
+        if (analysis_columns(s), s.quality, s.device, list(s.templates), s.search_points) != before:
+            configuration_changed(s)  # une prédiction existante désignée ne change pas l'analyse
+
+    def analysis_columns(s):
+        return json.dumps({n: c for n, c in s.config.items() if c['role'] in ('input', 'output')}, sort_keys=True)
+
+    def link_predictions(s):
+        """Une prédiction existante suit le type de sa sortie ; sans sortie valide, elle prend la première sortie (ou redevient ignorée)."""
+        outputs = [n for n, c in s.config.items() if c['role'] == 'output']
+        for name, current in s.config.items():
+            if current['role'] != 'prediction':
+                current.pop('of', None)
+            elif not outputs:
+                current['role'] = 'ignore'
+                current.pop('of', None)
+            else:
+                if current.get('of') not in outputs:  # YAnalyt -> Y, ModeAnalyt -> MODE ; sinon même type
+                    current['of'] = max(outputs, key=lambda o: (name.lower().startswith(o.lower()) * len(o), s.config[o]['type'] == current['type']))
+                current['type'] = s.config[current['of']]['type']
 
     @post('/ui/config/inputs/<mode>')
     def inputs(s, mode):
         idle()
         for current in s.config.values():
-            if mode == 'all' and current['role'] != 'output':
+            if mode == 'all' and current['role'] == 'ignore':
                 current['role'] = 'input'
             elif mode == 'none' and current['role'] == 'input':
                 current['role'] = 'ignore'
+        core.save_roles(s.dataset_id, s.config)
         configuration_changed(s)
 
     @post('/ui/templates/<preset>')
@@ -273,7 +297,7 @@ def register_ui(app, core):
     def gpu_refresh(s):
         core.capability_data(refresh=True)
 
-    def analyze(s):
+    def analyze(s, **extra):
         metadata = dataset(s)
         columns = [c['name'] for c in metadata['columns']]
         feats, outs = features(s, columns), targets(s, columns)
@@ -290,7 +314,7 @@ def register_ui(app, core):
                        device=s.device, templates=list(s.templates), search_points=points)
         if s.kernel_bounds:
             options['kernel_bounds'] = s.kernel_bounds
-        job_id = core.start_analysis(options)
+        job_id = core.start_analysis({**options, **extra})
         forget_result(s)
         s.job_id, s.pending, s.step, s.note, s.transfer = job_id, True, 3, '', ''
 
@@ -429,6 +453,35 @@ def register_ui(app, core):
         _, path = core.library.model_file(item_id)
         show_job(s, core.open_archive(path.read_bytes(), library_id=item_id), 'Modèle ouvert depuis la bibliothèque, sans nouvel entraînement.')
 
+    @post('/ui/library/models/<item_id>/relaunch')
+    def library_relaunch(s, item_id):
+        """Relance l'analyse d'un modèle enregistré (mêmes entrées, sorties, types et noyaux candidats) sur le jeu affiché."""
+        idle()
+        metadata = dataset(s)
+        meta, manifest = core.model_manifest(item_id)
+        options = manifest['options']
+        names = options['features'] + (options.get('targets') or [options['target']])
+        columns = [c['name'] for c in metadata['columns']]
+        missing = [n for n in names if n not in columns]
+        if missing:
+            raise ValueError(f'Colonnes du modèle « {meta["name"]} » absentes de ce fichier : ' + ', '.join(missing) + '.')
+        model = next((m for m in core.library_content()['models'] if m['id'] == item_id), {})
+        if model.get('dataset_ref') != s.dataset_id:
+            core.library.link(item_id, s.dataset_id)
+        apply_configuration(s, metadata, options)
+        s.planner = None
+        analyze(s, relaunched_from=item_id)
+
+    @post('/ui/library/models/<item_id>/link')
+    def library_link(s, item_id):
+        dataset(s)
+        core.library.link(item_id, s.dataset_id)
+
+    @post('/ui/library/models/<item_id>/unlink')
+    def library_unlink(s, item_id):
+        dataset(s)
+        core.library.link(item_id, s.dataset_id, linked=False)
+
     @post('/ui/library/<kind>/<item_id>/rename')
     def library_rename(s, kind, item_id):
         name = (request.get_json(silent=True) or {}).get('name')
@@ -444,14 +497,17 @@ def register_ui(app, core):
 
     # ------------------------------------------------------------ comparaison
     def comparison(s, target, ids):
-        stored = view.stored_results(core.library_content(), s.dataset_id, [], False)
+        stored = view.stored_results(core.library_content(), s.dataset_id, [], False, existing=predictions(s))
         section = next((x for x in stored['sections'] if x['target'] == target), None)
         if section is None or len(section['choices']) < 2:
-            raise ValueError('Il faut au moins deux modèles enregistrés pour cette sortie.')
+            raise ValueError('Il faut au moins deux modèles ou prédictions existantes pour cette sortie.')
         known = [c[0] for c in section['choices']]
-        ids = ids if ids and len(ids) == 2 and all(i in known for i in ids) else known[:2]
-        data = core.compare(s.dataset_id, ids, target)
-        return compare_view.new(dataset(s), target, section['choices'], ids, data)
+        if not (ids and len(ids) == 2 and all(i in known for i in ids)):
+            models, columns = [i for i in known if not i.startswith('col:')], [i for i in known if i.startswith('col:')]
+            ids = (models[:1] + columns[:1]) if models and columns else known[:2]  # par défaut : meilleur modèle contre la prédiction existante
+        metadata = dataset(s)
+        data = core.compare(s.dataset_id, ids, target, (features(s, [c['name'] for c in metadata['columns']]), types(s)))
+        return compare_view.new(metadata, target, section['choices'], ids, data)
 
     @post('/ui/compare/open')
     def compare_open(s):

@@ -139,8 +139,29 @@ def noyaux_candidats(n_dim, extended=False, bounds=None):
     }
 
 
+def projections(kernel, prefix=''):
+    """{préfixe d'hyperparamètre: colonnes} des noyaux restreints à une entrée (structure composée)."""
+    if hasattr(kernel, 'columns') and hasattr(kernel, 'kernel'):
+        return {prefix + 'kernel__': tuple(kernel.columns)}
+    found = {}
+    for name in ('k1', 'k2', 'kernel'):
+        child = getattr(kernel, name, None)
+        if child is not None and hasattr(child, 'hyperparameters'):
+            found.update(projections(child, prefix + name + '__'))
+    return found
+
+
+def _input_label(features, columns):
+    """Nom de l'entrée d'un bloc de colonnes (« Matière = acier » -> « Matière » pour un bloc one-hot)."""
+    names = [features[c] for c in columns if c < len(features)]
+    if len(names) > 1:
+        return names[0].rsplit(' = ', 1)[0]
+    return names[0] if names else '?'
+
+
 def bound_diagnostics(kernel, features):
     records, offset = [], 0
+    restricted = projections(kernel)
     for hp in kernel.hyperparameters:
         if hp.fixed:
             continue
@@ -149,7 +170,11 @@ def bound_diagnostics(kernel, features):
             lower, upper = kernel.bounds[offset]
             tolerance = max(1e-5, .001 * (upper-lower))
             hit = 'lower' if theta-lower <= tolerance else 'upper' if upper-theta <= tolerance else None
-            if hp.name.endswith('length_scale'):
+            owner = next((c for p, c in restricted.items() if hp.name.startswith(p)), None)
+            if owner is not None:  # noyau d'une seule entrée
+                label = {'length_scale': 'Longueur', 'periodicity': 'Période', 'sigma_0': 'Paramètre linéaire',
+                         'alpha': 'Mélange des échelles'}.get(hp.name.split('__')[-1], hp.name) + ' · ' + _input_label(features, owner)
+            elif hp.name.endswith('length_scale'):
                 label = 'Longueur de ' + features[index] if hp.n_elements == len(features) else 'Longueur commune'
             else:
                 label = {'constant_value':'Variance du signal', 'noise_level':'Variance du bruit',

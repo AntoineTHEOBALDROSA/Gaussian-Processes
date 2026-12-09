@@ -14,8 +14,9 @@
     <div id="variables" class="variable-list" role="group" aria-label="Rôle et type de chaque colonne">
       {% for v in c.variables %}
       <div id="variable-{{ v.index }}" class="variable-row" data-name="{{ v.name | lower }}" data-role="{{ v.role }}" data-preserve-attr="style" data-show="el.dataset.name.includes($_search.trim().toLowerCase())"><strong title="{{ v.name }}">{{ v.name }}</strong>
-        <select name="role-{{ v.index }}" aria-label="Rôle de {{ v.name }}"{% if busy %} disabled{% endif %}>{{ options([('ignore', 'Ignorer'), ('input', 'Entrée'), ('output', 'Sortie')], v.role) }}</select>
-        <select name="type-{{ v.index }}" aria-label="Type de {{ v.name }}"{% if v.role == 'ignore' %} hidden{% endif %}{% if busy %} disabled{% endif %}>{{ options([('numeric', 'Numérique'), ('categorical', 'Catégorie')], v.type) }}</select></div>
+        <select name="role-{{ v.index }}" aria-label="Rôle de {{ v.name }}"{% if busy %} disabled{% endif %}>{{ options(c.roles, v.role) }}</select>
+        {% if v.role == 'prediction' %}<select name="of-{{ v.index }}" aria-label="Sortie prédite par {{ v.name }}" title="Sortie dont cette colonne est une prédiction existante (méthode analytique, autre modèle…) : à comparer aux modèles"{% if busy %} disabled{% endif %}>{{ options(c.output_choices, v.of) }}</select>
+        {% else %}<select name="type-{{ v.index }}" aria-label="Type de {{ v.name }}"{% if v.role == 'ignore' %} hidden{% endif %}{% if busy %} disabled{% endif %}>{{ options([('numeric', 'Numérique'), ('categorical', 'Catégorie')], v.type) }}</select>{% endif %}</div>
       {% endfor %}
     </div>
     <p id="data-note" class="note">{{ c.data_note }}</p>
@@ -25,7 +26,7 @@
         {% for group in c.template_groups %}<p class="template-group">{{ group.title }}</p><div class="features" data-template-group="{{ group.key }}">
           {% for t in group['items'] %}<label><input type="checkbox" name="template" value="{{ t.name }}"{% if t.checked %} checked{% endif %}{% if busy %} disabled{% endif %}>{{ t.name }}</label>{% endfor %}</div>
         {% endfor %}
-        <div class="template-actions">{% for preset, label in [('default', 'Par défaut'), ('all', 'Tous'), ('gp', 'GP seulement')] %}<button type="button" class="text-button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/templates/{{ preset }}')">{{ label }}</button>{% endfor %}</div>
+        <div class="template-actions">{% for preset, label in [('default', 'Par défaut'), ('all', 'Tous'), ('gp', 'GP seulement'), ('structure', 'Structure composée seule')] %}<button type="button" class="text-button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/templates/{{ preset }}')">{{ label }}</button>{% endfor %}</div>
         <p class="note{% if c.templates_problem %} template-problem{% endif %}" id="templates-note">{{ c.templates_note }}</p></fieldset>
       {% if c.bounds_text %}<div id="bounds-status" class="bounds-status"><p class="note" id="bounds-status-text">{{ c.bounds_text }}</p><button id="reset-bounds" class="text-button" type="button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/bounds/reset')">Rétablir les bornes par défaut</button></div>{% endif %}
       <label class="field-label" for="search-points">Sous-échantillon de recherche</label><div class="control-grid"><label>Points pour choisir le noyau<input id="search-points" name="search_points" type="number" value="{{ c.search_points }}" min="{{ c.search_min }}" max="{{ c.search_max }}" step="100" inputmode="numeric"{% if busy %} disabled{% endif %}></label></div>

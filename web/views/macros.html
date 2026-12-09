@@ -22,3 +22,8 @@
 {% for c in m.cells %}<section id="matrix-{{ m.scope }}-{{ m.key }}-{{ c.i }}-{{ c.j }}" class="matrix-cell" data-quiet data-on-intersect__once="@get('/ui/matrix/{{ m.scope }}/{{ m.key }}/{{ c.i }}/{{ c.j }}')"><h4>{{ c.title }}</h4><p class="matrix-stats">Chargement…</p><div class="matrix-plot"></div></section>
 {% endfor %}</div>
 {%- endmacro %}
+
+{# Relancer l'analyse d'un modèle enregistré sur le fichier affiché ; impossible si des colonnes manquent. #}
+{% macro relaunch(row, busy) -%}
+<button type="button" class="text-button" data-name="{{ row.name }}" title="{{ 'Colonnes absentes de ce fichier : ' ~ row.missing if row.missing else 'Refaire l’analyse de ce modèle sur ce fichier' }}"{% if busy or row.missing %} disabled{% endif %} data-on:click="confirm('Relancer l’analyse de « ' + el.dataset.name + ' » sur ce fichier ? Mêmes entrées, sorties, types et noyaux candidats ; le calcul peut prendre plusieurs minutes.') && @post('/ui/library/models/{{ row.id }}/relaunch')">Relancer</button>
+{%- endmacro %}

@@ -1,4 +1,4 @@
-"""Serveur local : python app.py, puis http://127.0.0.1:8000."""
+"""Entry point"""
 from pathlib import Path
 from flask import Flask
 from plotly.offline import get_plotlyjs

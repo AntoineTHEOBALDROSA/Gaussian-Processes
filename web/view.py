@@ -4,11 +4,11 @@ import json
 import re
 import time
 
-from templates import CATALOG, family
+from templates import CATALOG, STRUCTURE, family
 from typed_models import category
 from . import charts, compare_view, kernel, learning, planner
 from .fmt import cell, duration, long_date, num, short_date, template_label
-from .state import features, targets, types
+from .state import features, predictions, targets, types
 
 TABS = [('parity', 'Prédictions'), ('learning', 'Précision & tolérance'), ('slices', 'Coupes 1D'), ('data', 'Données'),
         ('matrix', 'Matrice des entrées'), ('distribution', 'Distribution'), ('kernels', 'Noyaux')]
@@ -18,6 +18,8 @@ DATASET_TABS = [(2, 'Données et configuration', 'config')]
 MODEL_TABS = [(3, 'Résultats', 'results'), (5, 'Prédire', 'predictions-view'), (4, 'Plan d’expériences', 'planner'), (2, 'Configuration', 'config')]
 TEMPLATE_GROUPS = [('gp', 'Processus gaussiens · avec incertitude', [e['name'] for e in CATALOG if e['family'] == 'GP' and e['group'] == 'base']),
                    ('extended', 'Noyaux GP élargis · CPU seulement', [e['name'] for e in CATALOG if e['group'] == 'extended']),
+                   ('structure', 'Structure composée · grammaire SE, LIN, PER, RQ avec + et × (Duvenaud et al.) · CPU seulement',
+                    [e['name'] for e in CATALOG if e['group'] == 'structure']),
                    ('point', 'KRR et SVR · régression, sans incertitude', [e['name'] for e in CATALOG if e['family'] != 'GP'])]
 ROW_HEIGHT, WINDOW = 40, 35
 
@@ -57,19 +59,23 @@ def configuration(s, dataset, caps, busy):
     points = sum(family(n) != 'GP' for n in s.templates)
     only_classes = bool(outs) and all(s.config[n]['type'] == 'categorical' for n in outs)
     some_classes = any(s.config[n]['type'] == 'categorical' for n in outs)
-    extended = any(n in TEMPLATE_GROUPS[1][2] for n in s.templates)
+    extended = any(n in TEMPLATE_GROUPS[1][2] + TEMPLATE_GROUPS[2][2] for n in s.templates)
     cuda_disabled = not caps.get('cuda') or only_classes or extended
     if cuda_disabled and s.device == 'cuda':
         s.device = 'cpu'
     custom = kernel.custom_bounds(s.kernel_bounds)
     return dict(
-        variables=[dict(index=i, name=n, role=s.config[n]['role'], type=s.config[n]['type']) for i, n in enumerate(columns)],
-        count=f'{len(feats)} entrée(s) · {len(outs)} sortie(s)',
+        variables=[dict(index=i, name=n, role=s.config[n]['role'], type=s.config[n]['type'], of=s.config[n].get('of')) for i, n in enumerate(columns)],
+        output_choices=[(n, n) for n in outs],
+        roles=[('ignore', 'Ignorer'), ('input', 'Entrée'), ('output', 'Sortie')] + ([('prediction', 'Prédiction de…')] if outs else []),
+        count=f'{len(feats)} entrée(s) · {len(outs)} sortie(s)' + (f' · {len(predictions(s))} prédiction(s) existante(s)' if predictions(s) else ''),
         data_note='Les lignes incomplètes pour les variables sélectionnées seront exclues du calcul.' if invalid else 'Chaque sortie aura son propre modèle.',
         quality_note='Validation croisée : 3 plis · sans relance par pli.' if s.quality == 'quick' else 'Validation croisée : 5 plis · 2 relances par pli.',
         template_groups=[dict(key=key, title=title, items=[dict(name=n, checked=n in s.templates) for n in names]) for key, title, names in TEMPLATE_GROUPS],
         templates_note=problem or (f'{len(s.templates)} candidat(s) en validation croisée ; le meilleur score est livré.'
-                                   + (' Si KRR ou SVR l’emporte, la sortie n’a pas d’intervalle de confiance.' if points else '')),
+                                   + (' Si KRR ou SVR l’emporte, la sortie n’a pas d’intervalle de confiance.' if points else '')
+                                   + (' La structure composée est d’abord cherchée sortie par sortie (BIC sur l’apprentissage), '
+                                      'puis évaluée par la même validation croisée.' if STRUCTURE in s.templates else '')),
         templates_problem=bool(problem),
         bounds_text=('Bornes élargies après un avertissement : ' + kernel.bounds_text(custom) + '.') if custom else '',
         search_points=s.search_points or caps.get('search_points', 2000),
@@ -94,6 +100,14 @@ def table_window(dataset, top=0):
                       for k, record in enumerate(dataset['records'][start:end])])
 
 
+def column_values(dataset, name, kind):
+    """Valeurs d'une colonne du fichier : nombres (None si invalide) ou catégories (None si vide)."""
+    if kind == 'numeric':
+        return dataset['numeric_data'][name]
+    k = [c['name'] for c in dataset['columns']].index(name)
+    return [None if r[k] is None or not str(r[k]).strip() else category(r[k]) for r in dataset['records']]
+
+
 def matrix(names, scope):
     key = hashlib.sha1(json.dumps(names).encode()).hexdigest()[:8]  # nouvelles cellules quand les variables changent
     return dict(scope=scope, key=key, size=len(names), cells=[dict(i=i, j=j, title=v if i == j else f'{v} en fonction de {h}')
@@ -101,22 +115,23 @@ def matrix(names, scope):
 
 
 def matrix_cell(dataset, names, kinds, i, j):
-    columns = [c['name'] for c in dataset['columns']]
-
     def values(name):
-        kind, k = kinds.get(name, 'numeric'), columns.index(name)
-        if kind == 'categorical':
-            return [None if r[k] is None or not str(r[k]).strip() else category(r[k]) for r in dataset['records']]
-        return dataset['numeric_data'][name]
+        return column_values(dataset, name, kinds.get(name, 'numeric'))
     vertical, horizontal = names[i], names[j]
     note, fig = charts.matrix_cell(vertical, horizontal, values(horizontal), values(vertical),
                                    kinds.get(horizontal, 'numeric'), kinds.get(vertical, 'numeric'))
     return dict(i=i, j=j, title=vertical if i == j else f'{vertical} en fonction de {horizontal}', note=note, figure=charts.encode(fig))
 
 
-def stored_results(library, dataset_id, active, busy):
-    """Résultats de tous les modèles enregistrés pour ce fichier, sortie par sortie."""
-    models = [m for m in library.get('models', []) if m.get('dataset_ref') == dataset_id]
+def stored_results(library, dataset_id, active, busy, columns=(), existing=None):
+    """Résultats des modèles entraînés sur ce fichier ou associés à lui, sortie par sortie ; autres modèles à associer ou relancer."""
+    every = library.get('models', [])
+    names = {m['id']: m['name'] for m in every}
+    in_library = any(d['id'] == dataset_id for d in library.get('datasets', []))
+
+    def missing(model):
+        return [n for n in (model.get('features') or []) + (model.get('targets') or []) if n not in columns]
+    models = [m for m in every if m.get('dataset_ref') == dataset_id or dataset_id in m.get('linked', [])]
     rows = []
     for model in models:
         outputs = model.get('outputs') or [dict(target=(model.get('targets') or [None])[0], kernel=(model.get('kernels') or [None])[0], family='GP',
@@ -143,18 +158,27 @@ def stored_results(library, dataset_id, active, busy):
             m, o, model = r['output'].get('metrics') or {}, r['output'], r['model']
             values = ([num(m['accuracy'], 4) + ' %' if m.get('accuracy') is not None else '—', num(m.get('f1'), 4), num(o.get('cv'), 4)] if categorical
                       else [num(m.get('rmse'), 4), num(m.get('mae'), 4), num(m['coverage'], 3) + ' %' if m.get('coverage') is not None else '—', num(o.get('cv'), 4)])
+            associated = model.get('dataset_ref') != dataset_id
+            source = (f'Relance de « {names.get(model["relaunched_from"], "modèle supprimé")} »' if model.get('relaunched_from')
+                      else f'Associé · entraîné sur {model.get("dataset") or "un autre fichier"}' if associated else model.get('source') or 'Modèle')
             table.append(dict(id=model['id'], name=model['name'], kernel=template_label(o.get('kernel')), features=', '.join(model.get('features') or []),
                               values=values, points=model.get('points') if model.get('points') is not None else '—', best=r is best,
-                              active=model['id'] in active, origin=f'{model.get("source") or "Modèle"}' + (f' (+{model.get("added")} points)' if model.get('updates') else '')
-                              + f' · {short_date(model["created"])}'))
+                              active=model['id'] in active, associated=associated, missing=', '.join(missing(model)),
+                              origin=source + (f' (+{model.get("added")} points)' if model.get('updates') else '') + f' · {short_date(model["created"])}'))
         out.append(dict(target=target, categorical=categorical, count=len(items), table=table,
                         headers=['Modèle enregistré', 'Modèle retenu', 'Entrées', *(['Exactitude test', 'F1 test', 'Log-loss CV'] if categorical
                                  else ['RMSE test', 'MAE test', 'Couverture 95 %', 'RMSE CV']), 'Points', 'Origine', ''],
                         chart=charts.encode(charts.stored_bar(shown, best, categorical, error)) if shown else None,
-                        comparable=not categorical and len(items) > 1, busy=busy,
+                        busy=busy, existing=[name for name, of in (existing or {}).items() if of == target],
                         choices=[(r['model']['id'], f'{template_label(r["output"]["kernel"]) if r["output"].get("kernel") else r["model"]["name"]} · {short_date(r["model"]["created"])}')
-                                 for r in items]))
-    return dict(count=len(models), sections=out)
+                                 for r in items]
+                        + [('col:' + name, name + ' (fichier)') for name, of in (existing or {}).items() if of == target]))
+        out[-1]['comparable'] = not categorical and len(out[-1]['choices']) > 1
+    others = [dict(id=m['id'], name=m['name'], outputs=', '.join(m.get('targets') or []), features=', '.join(m.get('features') or []),
+                   kernels=', '.join(template_label(k) for k in m.get('kernels') or [] if k), dataset=m.get('dataset') or '—',
+                   created=short_date(m['created']), missing=', '.join(missing(m)))
+              for m in every if m not in models] if in_library else []
+    return dict(count=len(models), sections=out, others=others, in_library=in_library)
 
 
 # ---------------------------------------------------------------- résultats
@@ -210,12 +234,22 @@ def kernels_tab(r, result, variant, restored):
                                             position='⚠ Borne minimale' if d.get('hit') == 'lower' else '⚠ Borne maximale' if d.get('hit') == 'upper' else 'Dans les bornes')
                                        for d in parameters],
                            note=' '.join(dict.fromkeys(d['explanation'] for d in parameters if d.get('hit') and d.get('explanation'))))
+    structure = None
+    if r.get('structure_search'):
+        found = r['structure_search']
+        inputs = ', '.join(f'{i + 1} = {e["name"]}' for i, e in enumerate(r.get('input_schema') or []))
+        structure = dict(rows=[dict(cells=[cell(step['depth']), step['kernel'].split(' : ', 1)[1], cell(step['bic']), cell(step['candidates']),
+                                           cell(step.get('margin'))], selected=step['kernel'] == found['kernel']) for step in found['steps']],
+                         note=(f'Recherche gloutonne sur {found["points"]} points d’apprentissage, profondeur maximale {found["depth"]} : '
+                               'à chaque étape, le meilleur noyau reçoit un terme (+ B), un facteur (× B) ou un noyau de base remplacé, '
+                               'et le plus petit BIC = −2 log vraisemblance + nombre de paramètres × log n est gardé. '
+                               'Arrêt dès que le BIC ne baisse plus. ' + (f'Entrées : {inputs}.' if inputs else '')))
     warnings = result.get('warnings') or []
     _, changes = kernel.proposed_bounds(result)
     return dict(title=f'Comparaison des {len(r["ranking"])} modèles candidats',
                 description='Classement par score moyen de la validation croisée, mêmes plis pour tous. Le meilleur est livré ; KRR et SVR ne donnent pas d’incertitude.',
                 ranking=ranking, ranking_headers=['Modèle', (r.get('score_name') or 'RMSE') + ' CV', 'Écart-type', 'Durée (s)', 'Alertes'],
-                baselines=baselines, diagnostics=diagnostics, warnings=warnings, changes=changes, restored=restored,
+                baselines=baselines, diagnostics=diagnostics, structure=structure, warnings=warnings, changes=changes, restored=restored,
                 show_warnings=bool(warnings) or bool(kernel.bound_hits(result)))
 
 
@@ -430,7 +464,7 @@ def page(core, s):
     if view == 'preview':
         ctx['table'] = table_window(dataset, s.table_top)
         ctx['headers'] = columns
-        ctx['stored'] = stored_results(library, dataset['id'], library.get('active_models') or [], busy)
+        ctx['stored'] = stored_results(library, dataset['id'], library.get('active_models') or [], busy, columns, predictions(s))
         if s.input_tab == 'matrix':
             ctx['matrix'] = matrix(feats, 'input')
     if view == 'progress':

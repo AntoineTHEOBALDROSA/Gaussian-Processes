@@ -106,6 +106,75 @@ class WebInterfaceTests(unittest.TestCase):
         self.assertIn('id="compare-dialog"', opened)
         self.assertNotIn('id="compare-dialog"', client.post('/ui/compare/close').get_data(as_text=True))
 
+    def test_associate_and_relaunch_model_on_other_dataset(self):
+        client = self.app.test_client()
+        rng = np.random.default_rng(8)
+        x, z = rng.uniform(-2, 2, 30), rng.choice(['a', 'b'], 30)
+        other = pd.DataFrame({'X': x, 'Z': z, 'F': np.cos(x) + (z == 'b')}).to_csv(index=False).encode()
+        client.post('/ui/upload', data={'file': (io.BytesIO(other), 'autre.csv')}, content_type='multipart/form-data')
+        page = client.post('/ui/input-tab/results').get_data(as_text=True)
+        model_id = re.search(r'id="stored-other-(\w+)"', page).group(1)
+        linked = client.post(f'/ui/library/models/{model_id}/link').get_data(as_text=True)
+        self.assertIn('Associé · entraîné sur essai.csv', linked)
+        self.assertNotIn(f'id="stored-other-{model_id}"', linked)
+        unlinked = client.post(f'/ui/library/models/{model_id}/unlink').get_data(as_text=True)
+        self.assertIn(f'id="stored-other-{model_id}"', unlinked)
+        started = client.post(f'/ui/library/models/{model_id}/relaunch').get_data(as_text=True)
+        self.assertIn('id="progress-view"', started, error_of(client.post('/ui/step/2')))
+        events = b''.join(client.get('/ui/progress').response).decode()
+        self.assertIn('id="results"', events)
+        client.post('/ui/step/2')
+        stored = client.post('/ui/input-tab/results').get_data(as_text=True)
+        self.assertIn('Relance de « essai · F »', stored)  # nouveau modèle relié à l'original
+        self.assertIn('Associé · entraîné sur essai.csv', stored)  # l'original est associé à ce fichier
+        client.post('/ui/upload', data={'file': (io.BytesIO(b'X,F\n' + b'\n'.join(b'%d,%d' % (i, i) for i in range(12))), 'sans-z.csv')},
+                    content_type='multipart/form-data')
+        refused = client.post(f'/ui/library/models/{model_id}/relaunch')
+        self.assertIn('absentes de ce fichier : Z', error_of(refused))
+
+    def test_column_roles_are_saved_with_the_dataset(self):
+        frame = pd.DataFrame({'A': range(12), 'B': [i % 3 for i in range(12)], 'C': range(12, 24), 'D': range(24, 36)})
+        first = self.app.test_client()
+        first.post('/ui/upload', data={'file': (io.BytesIO(frame.to_csv(index=False).encode()), 'roles.csv')}, content_type='multipart/form-data')
+        first.post('/ui/config', data={'role-0': 'ignore', 'role-1': 'input', 'type-1': 'categorical', 'role-2': 'output', 'role-3': 'output'})
+        dataset_id = re.search(r"/ui/library/datasets/(\w+)/open'\)\"><strong>roles</strong>", first.get('/').get_data(as_text=True)).group(1)
+        meta = self.app.extensions['gp'].library.meta('datasets', dataset_id)
+        self.assertEqual(meta['roles']['A'], {'role': 'ignore', 'type': 'numeric'})
+        self.assertEqual(meta['roles']['B'], {'role': 'input', 'type': 'categorical'})
+        second = self.app.test_client()  # autre navigateur, fichier relu depuis le disque
+        page = second.post(f'/ui/library/datasets/{dataset_id}/open').get_data(as_text=True)
+        roles = dict(re.findall(r'name="role-(\d)"[^>]*>.*?<option value="(\w+)" selected', page))
+        self.assertEqual(roles, {'0': 'ignore', '1': 'input', '2': 'output', '3': 'output'})
+        self.assertRegex(page, r'name="type-1"[^>]*>(?:(?!</select>).)*value="categorical" selected')
+        second.post('/ui/config/inputs/none')  # « Retirer les entrées » est enregistré aussi
+        self.assertEqual(self.app.extensions['gp'].library.meta('datasets', dataset_id)['roles']['B']['role'], 'ignore')
+
+    def test_existing_prediction_column_in_comparator(self):
+        rng = np.random.default_rng(5)
+        x = rng.uniform(-2, 2, 40)
+        frame = pd.DataFrame({'X': x, 'F': np.sin(x), 'FAnalyt': np.sin(x) + .1})
+        client = self.app.test_client()
+        client.post('/ui/upload', data={'file': (io.BytesIO(frame.to_csv(index=False).encode()), 'analytique.csv')}, content_type='multipart/form-data')
+        client.post('/ui/config', data={'role-0': 'input', 'role-1': 'output', 'role-2': 'ignore', 'quality': 'quick', 'templates': '1', 'template': ['RBF (ARD)']})
+        client.post('/ui/analyze')
+        b''.join(client.get('/ui/progress').response)
+        client.post('/ui/step/2')
+        page = client.post('/ui/config', data={'role-2': 'prediction', 'of-2': 'F'}).get_data(as_text=True)
+        self.assertIn('class="workflow-nav', page)  # désigner une prédiction existante ne périme pas le modèle
+        self.assertIn('aria-label="Sortie prédite par FAnalyt"', page)
+        dataset_id = re.search(r"/ui/library/datasets/(\w+)/open'\)\"><strong>analytique</strong>", page).group(1)
+        self.assertEqual(self.app.extensions['gp'].library.meta('datasets', dataset_id)['roles']['FAnalyt'],
+                         {'role': 'prediction', 'type': 'numeric', 'of': 'F'})
+        stored = client.post('/ui/input-tab/results').get_data(as_text=True)
+        self.assertIn('ou un modèle et FAnalyt (prédiction déjà dans le fichier)', stored)
+        dialog = client.post('/ui/compare/open', json={'target': 'F'}).get_data(as_text=True)
+        self.assertIn('<option value="col:FAnalyt" selected>FAnalyt (fichier)</option>', dialog)
+        self.assertIn('Test commun<span', dialog)
+        self.assertRegex(dialog, r'Test commun<span[^>]*>[1-9]')  # les lignes de test du modèle
+        self.assertIn('toutes comptent comme données non vues', dialog)
+        reopened = self.app.test_client().post(f'/ui/library/datasets/{dataset_id}/open').get_data(as_text=True)
+        self.assertRegex(reopened, r'name="role-2"[^>]*>(?:(?!</select>).)*value="prediction" selected')
+
     def test_excel_predictions(self):
         from openpyxl import Workbook, load_workbook
         book = Workbook()
@@ -141,7 +210,8 @@ class WebInterfaceTests(unittest.TestCase):
         self.assertIn('Format non pris en charge', error_of(response))
 
     def dataset_id(self):
-        return re.search(r'/ui/library/datasets/(\w+)/open', self.client.get('/').get_data(as_text=True)).group(1)
+        page = self.client.get('/').get_data(as_text=True)  # le fichier de l'analyse, pas un autre de la bibliothèque
+        return re.search(r'/ui/library/datasets/(\w+)/open\'\)"><strong>essai</strong>', page).group(1)
 
 
 if __name__ == '__main__':

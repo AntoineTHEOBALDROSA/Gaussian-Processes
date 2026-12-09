@@ -4,6 +4,7 @@ Les modèles TeX sont fixes : les noms de colonnes importés ne deviennent jamai
 """
 import re
 
+from structure import is_structure, parse
 from .fmt import bound
 
 DEFAULT_BOUNDS = {'length': [1e-2, 1e3], 'signal': [1e-3, 1e3], 'noise': [1e-8, 1], 'alpha': [1e-3, 1e3], 'linear': [1e-3, 1e3]}
@@ -106,6 +107,8 @@ def kernel_math(result, variant_index=0):
     variants = result.get('kernel_variants') or []
     variant = variants[variant_index] if 0 <= variant_index < len(variants) else None
     diagnostics, name = (variant or {}).get('bound_diagnostics') or result.get('bound_diagnostics') or [], result['kernel']
+    if is_structure(name):
+        return structure_math(result, name, diagnostics)
     length_groups = list(dict.fromkeys(d['parameter'] for d in diagnostics if d['parameter'].endswith('length_scale')))
     if not length_groups and name not in ('Linéaire', 'Quadratique'):
         length_groups.append('length-default')
@@ -174,4 +177,58 @@ def kernel_math(result, variant_index=0):
         label = ('Variance relative de la seconde échelle' if group == 'mix'
                  else f'{d["name"]} · échelle {int(group[6:]) + 1}' if group.startswith('length') and len(length_groups) > 1 else d['name'])
         parameters.append({**d, 'name': label, 'group': group, 'symbol': symbol})
+    return formula, definitions, parameters
+
+
+# ---------------------------------------------------------------- structure composée
+STRUCTURE_DEFINITIONS = {
+    'SE': r"\mathrm{SE}(z_d;\ell)=\exp\left(-\frac{(z_{id}-z_{jd})^2}{2\ell^2}\right)",
+    'LIN': r"\mathrm{LIN}(z_d;\sigma_0)=\sigma_0^2+z_{id}\,z_{jd}",
+    'PER': r"\mathrm{PER}(z_d;\ell,p)=\exp\left(-\frac{2\sin^2\left(\pi\lvert z_{id}-z_{jd}\rvert/p\right)}{\ell^2}\right)",
+    'RQ': r"\mathrm{RQ}(z_d;\ell,\alpha)=\left(1+\frac{(z_{id}-z_{jd})^2}{2\alpha\ell^2}\right)^{-\alpha}",
+}
+# Paramètres de chaque noyau de base, dans l'ordre de scikit-learn (alphabétique).
+STRUCTURE_PARAMETERS = {'SE': ['length_scale'], 'LIN': ['sigma_0'], 'PER': ['length_scale', 'periodicity'], 'RQ': ['alpha', 'length_scale']}
+STRUCTURE_SYMBOLS = {'length_scale': ('length0', r'\ell_{%s}'), 'sigma_0': ('linear', r'\sigma_{0,%s}'), 'periodicity': ('mix', 'p_{%s}'),
+                     'alpha': ('alpha', r'\alpha_{%s}')}
+
+
+def structure_math(result, name, diagnostics):
+    """Σ_t σ_t² Π B(z_d) + σ_n² δ, un indice par facteur ; mêmes couleurs que la banque fixe."""
+    terms = parse(name)
+    inputs = [e['name'] for e in result.get('input_schema') or []]
+    parts, expected, k = [], [], 0
+    for t, product in enumerate(terms, 1):
+        sigma = r'\sigma_{' + str(t) + '}^2'
+        expected.append(('constant_value', 'signal', sigma, f'Variance du terme {t}'))
+        factors = []
+        for base, i in product:
+            k += 1
+            symbols = []
+            for p in STRUCTURE_PARAMETERS[base]:
+                group, symbol = STRUCTURE_SYMBOLS[p]
+                symbols.append((p, group, symbol % k))
+            shown = sorted(symbols, key=lambda x: x[0] != 'length_scale')  # ℓ d'abord dans la formule
+            factors.append(rf'\mathrm{{{base}}}\left(z_{{{i + 1}}};' + ','.join(term(g, sym) for _, g, sym in shown) + r'\right)')
+            source = inputs[i] if i < len(inputs) else f'entrée {i + 1}'
+            expected.extend((p, g, sym, None, f'{base}({i + 1}) · {source}') for p, g, sym in symbols)
+        parts.append(term('signal', sigma) + r'\,' + r'\,'.join(factors))
+    noise = '+' + term('noise', r'\sigma_n^2\delta_{ij}') if result.get('type') != 'categorical' else ''
+    formula = 'k_{ij}=' + '+'.join(parts) + noise
+    used = list(dict.fromkeys(base for product in terms for base, _ in product))
+    definitions = [STRUCTURE_DEFINITIONS[b] for b in used]
+    if result.get('type') != 'categorical':
+        expected.append(('noise_level', 'noise', r'\sigma_n^2', 'Variance du bruit'))
+    parameters = []
+    if len(expected) == len(diagnostics) and all(d['parameter'].endswith(e[0]) for d, e in zip(diagnostics, expected)):
+        for d, e in zip(diagnostics, expected):
+            label = e[3] or (d['name'].split(' · ')[0] + ' · ' + e[4])
+            parameters.append({**d, 'name': label, 'group': e[1], 'symbol': e[2]})
+    else:  # ordre inattendu (ancienne archive) : libellés bruts
+        for d in diagnostics:
+            group, symbol = STRUCTURE_SYMBOLS.get(d['parameter'].split('__')[-1], ('signal', r'\sigma^2'))
+            symbol = symbol.replace('%s', 'k')
+            if d['parameter'].endswith('noise_level'):
+                group, symbol = 'noise', r'\sigma_n^2'
+            parameters.append({**d, 'group': group, 'symbol': symbol})
     return formula, definitions, parameters

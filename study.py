@@ -1,6 +1,9 @@
 """Études mixtes : même partition par configurations, un modèle par sortie.
 
 Déroulé pour chaque sortie :
+0. si « Structure composée » est cochée : recherche compositionnelle du noyau
+   (structure.py, grammaire SE/LIN/PER/RQ, + et ×, BIC) sur les lignes
+   d'apprentissage ; la structure trouvée devient un noyau GP candidat ;
 1. validation croisée de chaque modèle candidat sélectionné (noyaux GP, KRR,
    SVR) sur les 80 % d'apprentissage, en parallèle ; le meilleur score est retenu,
    quelle que soit sa famille (KRR/SVR : régression seulement, sans incertitude) ;
@@ -18,7 +21,8 @@ from sklearn.metrics import mean_absolute_error, mean_squared_error, accuracy_sc
 from sklearn.model_selection import KFold, train_test_split
 from models import noyaux_candidats, search_options, bound_diagnostics
 from baselines import run_baselines, point_model, refit_point_model, point_details, curve_task as point_curve_task
-from templates import normalize_templates, family
+from templates import normalize_templates, family, STRUCTURE
+from structure import is_structure, structure_kernel, search as structure_search
 from typed_models import InputEncoder, ModelBundle, category, infer_type, numeric_column
 from fitting import (run_tasks, call, cv_task, curve_task, fit_model, worker_count, cuda_helpers, log_likelihood,
                      theta_from_kernels, distinct_thetas, warm_kernel, search_limit, SEARCH_POINTS)
@@ -81,10 +85,18 @@ def prepare_study(frame, options):
     return selected, types, train, test, partitions, split_seed
 
 
-def kernel_template(dimensions, name, categorical, search, bounds):
-    """Noyau neuf de la banque ; sans bruit blanc pour la classification."""
-    kernel = noyaux_candidats(dimensions, search == 'extended', bounds)[name]
+def kernel_template(encoder, name, categorical, search, bounds):
+    """Noyau neuf (banque fixe ou structure composée) pour les colonnes d'encoder ; sans bruit blanc en classification."""
+    if is_structure(name):
+        kernel = structure_kernel(name, encoder.schema, bounds)
+    else:
+        kernel = noyaux_candidats(len(encoder.names), search == 'extended', bounds)[name]
     return kernel.k1 if categorical else kernel
+
+
+def structure_settings(quality):
+    """(profondeur, relances, points) de la recherche de structure."""
+    return (3, 0, 300) if quality == 'quick' else (5, 1, 600)
 
 
 def final_restarts(quality):
@@ -173,19 +185,44 @@ def run_study(frame, options, progress):
     folds = []
     for fit, valid in partitions:
         enc = InputEncoder(schema).fit(raw[fit])
-        folds.append((fit, valid, enc.transform(raw[fit]), enc.transform(raw[valid], allow_unknown=True)))
+        folds.append((fit, valid, enc, enc.transform(raw[fit]), enc.transform(raw[valid], allow_unknown=True)))
     cat = {t: types[t] == 'categorical' for t in targets}
     ys = {t: selected[t].to_numpy(dtype=str if cat[t] else float) for t in targets}
     classes = {t: sorted(set(ys[t])) if cat[t] else None for t in targets}
     messages = []
 
+    # 0. Recherche de structure : un noyau composé par sortie, choisi par BIC sur l'apprentissage.
+    structures, gp_names = {}, {t: list(names) for t in targets}
+    if STRUCTURE in names:
+        depth, restarts, limit = structure_settings(quality)
+        rng = np.random.RandomState(split_seed)
+        for k, t in enumerate(targets):
+            ids = np.arange(len(in_search))
+            if len(ids) > limit:
+                for _ in range(20):
+                    ids = np.sort(rng.choice(len(in_search), limit, replace=False))
+                    if not cat[t] or len(set(ys[t][train][in_search][ids])) == len(classes[t]):
+                        break
+            rows = in_search[ids]
+            report = lambda done, detail, k=k, t=t: progress(int(1 + 19 * (k + done) / len(targets)), 'Recherche de structure', f'{t} · {detail}'
+                                                             + (f' · sortie {k + 1}/{len(targets)}' if len(targets) > 1 else ''))
+            try:
+                found, steps = structure_search(train_X[rows], ys[t][train][rows], encoder.schema, cat[t], bounds, depth, restarts, report)
+            except ValueError as exc:
+                messages.append(f'Recherche de structure impossible pour {t} : {exc}')
+                gp_names[t].remove(STRUCTURE)
+                continue
+            structures[t] = dict(kernel=found, steps=steps, points=len(rows), depth=depth)
+            gp_names[t] = [found if n == STRUCTURE else n for n in gp_names[t]]
+            gp_names[t] = list(dict.fromkeys(gp_names[t]))
+
     # 1. Validation croisée : toutes les combinaisons sortie × noyau × pli en parallèle.
     keys, tasks = [], []
     for t in targets:
-        for name in names:
-            for f, (fit, valid, xf, xv) in enumerate(folds):
+        for name in gp_names[t]:
+            for f, (fit, valid, enc, xf, xv) in enumerate(folds):
                 keys.append((t, name, f))
-                tasks.append((cat[t], kernel_template(xf.shape[1], name, cat[t], search, bounds), xf, ys[t][fit],
+                tasks.append((cat[t], kernel_template(enc, name, cat[t], search, bounds), xf, ys[t][fit],
                               xv, ys[t][valid], classes[t], cv_restarts, device))
     cv_points = max(len(p[0]) for p in partitions)
     workers = worker_count(device, max(1, len(tasks)), cv_points)
@@ -195,14 +232,15 @@ def run_study(frame, options, progress):
         where = 'GPU' + (f' + {helpers} processus CPU' if helpers else '')
     else:
         where = f'{workers} processus'
-    progress(1, 'Validation croisée', f'{len(tasks)} ajustements (sortie × noyau × pli) répartis sur {where}'
+    cv_start = 20 if structures else 1  # après la recherche de structure
+    progress(cv_start, 'Validation croisée', f'{len(tasks)} ajustements (sortie × noyau × pli) répartis sur {where}'
              + (f' · sous-échantillon de {len(search_rows)} points' if large else ''))
-    cv = run_tasks(cv_task, tasks, device, lambda n: progress(int(1+59*n/len(tasks)), 'Validation croisée',
+    cv = run_tasks(cv_task, tasks, device, lambda n: progress(int(cv_start+(60-cv_start)*n/len(tasks)), 'Validation croisée',
                    f'{n}/{len(tasks)} ajustements terminés · {where}'), cv_points) if tasks else []
     rankings, winners = {}, {}
     for t in targets:
         ranking = []
-        for name in names:
+        for name in gp_names[t]:
             rows = [cv[i] for i, k in enumerate(keys) if k[0] == t and k[1] == name]
             scores = [r['score'] for r in rows]
             alerts = [m for r in rows for m in r['messages']]
@@ -225,7 +263,7 @@ def run_study(frame, options, progress):
                                              positions, in_search, encoder.names,
                                              lambda detail: progress(65, 'KRR et SVR', detail), point_names)
         except Exception as exc:
-            if not names:  # aucun autre candidat : l'étude ne peut pas continuer
+            if not any(gp_names.values()):  # aucun autre candidat : l'étude ne peut pas continuer
                 raise
             messages.append(f'Candidats KRR/SVR indisponibles : {exc}')
     for t in targets:
@@ -241,7 +279,7 @@ def run_study(frame, options, progress):
     search_X = train_X[in_search]
     final_keys, final_tasks = [], []
     for t in gp_targets:
-        template = kernel_template(train_X.shape[1], winners[t], cat[t], search, bounds)
+        template = kernel_template(encoder, winners[t], cat[t], search, bounds)
         starts = distinct_thetas([theta_from_kernels(template, cv[i]['kernels'])
                                   for i, k in enumerate(keys) if k[0] == t and k[1] == winners[t]])
         if starts:
@@ -263,7 +301,7 @@ def run_study(frame, options, progress):
         train_models[t] = max(candidates, key=lambda f: log_likelihood(f[0]))[0]
     if large and gp_targets:
         # Mêmes hyperparamètres, posterior calculé sur tous les points d'apprentissage.
-        tasks = [(cat[t], warm_kernel(kernel_template(train_X.shape[1], winners[t], cat[t], search, bounds), train_models[t], 0)[0],
+        tasks = [(cat[t], warm_kernel(kernel_template(encoder, winners[t], cat[t], search, bounds), train_models[t], 0)[0],
                   train_X, ys[t][train], None, device) for t in gp_targets]
         progress(78, 'Ajustement du noyau retenu', f'Modèle évalué : {len(train)} points d’apprentissage, hyperparamètres fixés')
         refit = run_tasks(fit_model, tasks, device, None, len(train))
@@ -288,10 +326,10 @@ def run_study(frame, options, progress):
                     batch.append((point_curve_task, winners[t], hyper[t][winners[t]], train_X[ids], y_train[ids], test_X, ys[t][test]))
                     batch_keys.append(('curve', t, size))
             continue
-        template = kernel_template(all_X.shape[1], winners[t], cat[t], search, bounds)
+        template = kernel_template(all_encoder, winners[t], cat[t], search, bounds)
         kernel, restarts = warm_kernel(template, train_models[t], final_restarts(quality))
         final_tasks.append((cat[t], kernel, all_X, ys[t], fixed if fixed is None else restarts, device))
-        curve_template = kernel_template(train_X.shape[1], winners[t], cat[t], search, bounds)
+        curve_template = kernel_template(encoder, winners[t], cat[t], search, bounds)
         curve_kernel, _ = warm_kernel(curve_template, train_models[t], 0)
         for size in sizes[:-1]:
             for _ in range(repeats):
@@ -321,7 +359,7 @@ def run_study(frame, options, progress):
     for t in targets:
         categorical, model, y = cat[t], train_models[t], ys[t]
         output = dict(target=t, type=types[t], kernel=winners[t], family=family(winners[t]), uncertainty=t in gp_targets,
-                      ranking=rankings[t], score_name='Log-loss' if categorical else 'RMSE',
+                      ranking=rankings[t], structure_search=structures.get(t), score_name='Log-loss' if categorical else 'RMSE',
                       device='cpu' if categorical or t in point_targets else device)
         if categorical:
             probabilities = model.predict_proba(test_X)

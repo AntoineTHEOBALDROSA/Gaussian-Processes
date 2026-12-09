@@ -1,6 +1,6 @@
 {% from 'macros.html' import plot, options, table, tex, matrix_grid %}{% set r = results %}
 <div id="results">
-  <form class="output-selection" onsubmit="return false"><label for="result-target">Sortie à explorer</label><select id="result-target" name="target"{% if busy %} disabled{% endif %} data-on:change="@post('/ui/target', {contentType: 'form'})">{% for o in r.outputs %}<option value="{{ o.target }}"{% if o.target == r.target %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select><p class="note">Les métriques et graphiques correspondent à la sortie sélectionnée. Les prédictions et le rapport complet incluent toutes les sorties.</p></form>
+  <form class="output-selection" onsubmit="return false"><label for="result-target">Sortie à explorer</label><select id="result-target" name="target"{% if busy %} disabled{% endif %} data-on:change="@post('/ui/target', {contentType: 'form'})">{% for o in r.outputs %}<option value="{{ o.target }}"{% if o.target == r.target %} selected{% endif %}>{{ o.label }}</option>{% endfor %}</select></form>
   <div class="metrics" id="metrics">{% for label, value, sub in r.metrics %}<div class="metric"><div class="metric-label">{{ label }}</div><div class="metric-value">{{ value }}</div><div class="metric-sub">{{ sub }}</div></div>{% endfor %}</div>
   <div class="result-context"><span id="best-kernel">{{ r.best }}</span><a id="download" class="text-link" href="/api/jobs/{{ job_id }}/predictions.csv" download="{{ csv_name }}">Exporter les prédictions (.csv)</a></div>
   <div class="tabs" role="tablist" aria-label="Graphiques">
@@ -32,6 +32,7 @@
     <div id="result-matrix" class="matrix-scroll" tabindex="0" role="region" aria-label="Matrice des entrées du modèle">{{ matrix_grid(r.matrix) }}</div>
     {% elif r.tab == 'kernels' %}{% set k = r.kernels %}
     <div id="kernel-table" class="table-scroll">{{ table(k.ranking_headers, k.ranking) }}</div>
+    {% if k.structure %}<section id="structure-section"><h4 class="subheading">Recherche de structure composée</h4><p class="note">{{ k.structure.note }}</p><div id="structure-table" class="table-scroll">{{ table(['Profondeur', 'Meilleure structure', 'BIC', 'Candidats', 'Écart au 2ᵉ'], k.structure.rows) }}</div></section>{% endif %}
     {% if k.baselines %}<section id="baseline-section"><h4 class="subheading">KRR et SVR sur le test réservé</h4><p class="note">Mêmes plis de validation croisée et même test réservé que le GP. Chaque modèle apprend une longueur par entrée : la KRR minimise l’erreur « laisser un point de côté » (L-BFGS-B), la SVR reprend les longueurs de la KRR RBF et optimise C et ε par validation croisée interne. Le modèle livré est celui qui a le meilleur score de validation croisée ; KRR et SVR ne fournissent pas d’intervalle.</p><div id="baseline-table" class="table-scroll">{{ table(['Modèle', 'Score CV', 'Écart-type', 'RMSE test', 'MAE test', 'Paramètres', 'Durée (s)'], k.baselines) }}</div></section>{% endif %}
     {% if k.diagnostics %}{% set d = k.diagnostics %}
     <section id="kernel-diagnostics"><h3>Paramètres appris et bornes</h3>

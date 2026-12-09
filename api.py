@@ -162,14 +162,43 @@ def register_api(app):
             while len(datasets) > 10:
                 datasets.popitem(last=False)
 
+    def apply_roles(metadata, saved):
+        """Description du jeu mise à jour avec les rôles et types choisis par l'utilisateur (gardés dans la bibliothèque)."""
+        if not isinstance(saved, dict) or not saved:
+            return metadata
+        names = [c['name'] for c in metadata['columns']]
+        for column in metadata['columns']:
+            kind = (saved.get(column['name']) or {}).get('type')
+            if kind in ('numeric', 'categorical'):
+                column['type'] = kind
+        role = lambda name: (saved.get(name) or {}).get('role')
+        metadata['features'] = [n for n in names if role(n) == 'input']
+        metadata['targets'] = [n for n in names if role(n) == 'output']
+        metadata['target'] = metadata['targets'][0] if metadata['targets'] else None
+        metadata['predictions'] = {n: saved[n]['of'] for n in names if role(n) == 'prediction' and saved[n].get('of') in metadata['targets']}
+        return metadata
+
+    def save_roles(dataset_id, config):
+        """Rôles (entrée, sortie, ignorée, prédiction existante d'une sortie) et types : enregistrés avec le jeu de données dans la bibliothèque."""
+        saved = {name: dict(role=c['role'], type=c['type'], **({'of': c['of']} if c['role'] == 'prediction' else {})) for name, c in config.items()}
+        try:
+            library.update_meta('datasets', dataset_id, {'roles': saved})
+        except ValueError:
+            return  # jeu de données d'un modèle rouvert, hors bibliothèque
+        with lock:
+            entry = datasets.get(dataset_id)
+        if entry is not None:
+            apply_roles(entry[1], saved)
+
     def store_dataset(raw, filename):
         """Lit un fichier importé et l'enregistre dans la bibliothèque (identifiant = empreinte du contenu)."""
         filename = filename.replace('\\', '/').split('/')[-1]
         if Path(filename).suffix.lower() not in ('.csv', '.xlsx'):
             raise ValueError('Format non pris en charge. Choisissez un fichier CSV ou Excel (.xlsx).')
         frame = read_frame(io.BytesIO(raw), filename)
-        dataset_id = library.save_dataset(raw, filename, len(frame), len(frame.columns))['id']
-        metadata = describe(frame, filename, dataset_id)
+        meta = library.save_dataset(raw, filename, len(frame), len(frame.columns))
+        dataset_id = meta['id']
+        metadata = apply_roles(describe(frame, filename, dataset_id), meta.get('roles'))
         remember_dataset(dataset_id, frame, metadata)
         return metadata
 
@@ -190,7 +219,7 @@ def register_api(app):
             return None
         with path.open('rb') as stream:
             frame = read_frame(stream, meta['filename'])
-        metadata = describe(frame, meta['filename'], dataset_id)
+        metadata = apply_roles(describe(frame, meta['filename'], dataset_id), meta.get('roles'))
         remember_dataset(dataset_id, frame, metadata)
         return frame, metadata
 
@@ -480,7 +509,13 @@ def register_api(app):
         payload = payload if isinstance(payload, dict) else {}
         return jsonify(compare(item_id, payload.get('models'), payload.get('target')))
 
-    def compare(item_id, ids, target):
+    def model_manifest(model_id):
+        """(résumé, manifeste) d'un modèle de la bibliothèque : options d'analyse et résultats, sans le rouvrir."""
+        meta, path = library.model_file(model_id)
+        return meta, read_model(path.read_bytes())[0]
+
+    def compare(item_id, ids, target, context=((), {})):
+        """Deux modèles de la bibliothèque, ou « col:<nom> » pour une colonne de prédiction existante du fichier."""
         library.meta('datasets', item_id)
         if not isinstance(ids, list) or len(ids) != 2 or not isinstance(target, str):
             raise ValueError('Choisissez deux modèles et une sortie à comparer.')
@@ -489,10 +524,13 @@ def register_api(app):
             raise ValueError('Ce jeu de données n’est plus dans la bibliothèque.')
         models = []
         for model_id in ids:
+            if isinstance(model_id, str) and model_id.startswith('col:'):
+                models.append(dict(column=model_id[4:]))
+                continue
             meta, path = library.model_file(model_id)
             models.append((meta, *read_model(path.read_bytes())))
         try:
-            return compare_models(entry[0], models, target)
+            return compare_models(entry[0], models, target, context)
         except (OverflowError, FloatingPointError, np.linalg.LinAlgError):
             raise ValueError('Ces modèles ne donnent pas de prédiction finie sur ce fichier.')
 

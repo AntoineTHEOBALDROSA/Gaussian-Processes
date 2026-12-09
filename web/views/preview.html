@@ -1,4 +1,4 @@
-{% from 'macros.html' import plot, matrix_grid %}
+{% from 'macros.html' import plot, matrix_grid, relaunch %}
 <div id="preview">
   <div class="preview-heading"><h3>Vos données</h3><span id="preview-count">{{ dataset.rows }} lignes · {{ dataset.columns | length }} colonnes</span></div>
   <div class="tabs" role="tablist" aria-label="Explorer les entrées">
@@ -16,13 +16,23 @@
     <section class="stored-target">
       <h4 class="subheading">{{ section.target }} · {{ 'classification' if section.categorical else 'régression' }} · {{ section.count }} modèle{{ 's' if section.count > 1 }}</h4>
       {% if section.chart %}{{ plot('stored-chart-' ~ loop.index, section.chart, 'stored-chart') }}{% endif %}
-      {% if section.comparable %}<div class="stored-compare"><span>Comparez deux de ces modèles point par point : prédit vs réel, erreurs, groupes et détail des lignes.</span><button type="button" data-target="{{ section.target }}"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/compare/open', {payload: {target: el.dataset.target}})">Comparer deux modèles</button></div>{% endif %}
+      {% if section.comparable %}<div class="stored-compare"><span>Comparez deux de ces modèles{% if section.existing %}, ou un modèle et {{ section.existing | join(', ') }} (prédiction déjà dans le fichier){% endif %}, point par point : prédit vs réel, erreurs, groupes et détail des lignes.</span><button type="button" data-target="{{ section.target }}"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/compare/open', {payload: {target: el.dataset.target}})">Comparer deux modèles</button></div>{% endif %}
       <div class="table-scroll"><table><thead><tr>{% for h in section.headers %}<th>{{ h }}</th>{% endfor %}</tr></thead><tbody>
         {% for row in section.table %}<tr class="{{ 'selected-kernel-row' if row.best }}{{ ' stored-active' if row.active }}"><td>{{ row.name }}</td><td>{{ row.kernel }}</td><td class="stored-features">{{ row.features }}</td>{% for v in row['values'] %}<td>{{ v }}</td>{% endfor %}<td>{{ row.points }}</td><td>{{ row.origin }}</td>
-          <td><button type="button" class="text-button"{% if busy or row.active %} disabled{% endif %} data-on:click="@post('/ui/library/models/{{ row.id }}/open')">{{ 'Affiché' if row.active else 'Ouvrir' }}</button></td></tr>{% endfor %}
+          <td class="stored-actions"><button type="button" class="text-button"{% if busy or row.active %} disabled{% endif %} data-on:click="@post('/ui/library/models/{{ row.id }}/open')">{{ 'Affiché' if row.active else 'Ouvrir' }}</button>{{ relaunch(row, busy) }}{% if row.associated %}<button type="button" class="text-button" title="Retirer ce modèle des résultats de ce fichier (il reste dans la bibliothèque)"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/library/models/{{ row.id }}/unlink')">Dissocier</button>{% endif %}</td></tr>{% endfor %}
       </tbody></table></div>
     </section>
     {% endfor %}
+    {% endif %}
+    {% if stored.others %}
+    <section id="stored-others" class="stored-target">
+      <h4 class="subheading">Autres modèles de la bibliothèque</h4>
+      <p class="note">« Associer » ajoute un modèle aux résultats de ce fichier, avec les métriques de son propre test. « Relancer » refait son analyse sur ce fichier (mêmes entrées, sorties, types et noyaux candidats) : le nouveau modèle est enregistré ici, relié au modèle d’origine, qui est aussi associé.</p>
+      <div class="table-scroll"><table class="stored-others"><thead><tr><th>Modèle</th><th>Entrées → sorties</th><th></th></tr></thead><tbody>
+        {% for row in stored.others %}<tr id="stored-other-{{ row.id }}"><td><strong>{{ row.name }}</strong><small>{{ row.kernels }} · {{ row.dataset }} · {{ row.created }}</small></td><td class="stored-features">{{ row.features }} → {{ row.outputs }}</td>
+          <td class="stored-actions"><button type="button" class="text-button"{% if busy %} disabled{% endif %} data-on:click="@post('/ui/library/models/{{ row.id }}/link')">Associer</button>{{ relaunch(row, busy) }}</td></tr>{% endfor %}
+      </tbody></table></div>
+    </section>
     {% endif %}
   </div></div>
   {% elif s.input_tab == 'matrix' %}

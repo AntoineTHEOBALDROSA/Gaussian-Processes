@@ -74,7 +74,7 @@ def add_results(job, dataset_frame, new_frame, filename, progress):
     gp_targets = [t for t in targets if t not in point]
     for t in gp_targets:
         categorical = types[t] == 'categorical'
-        template = kernel_template(X.shape[1], outputs[t]['kernel'], categorical, search, bounds)
+        template = kernel_template(encoder, outputs[t]['kernel'], categorical, search, bounds)
         kernel, restarts = warm_kernel(template, bundle.outputs[t]['model'], final_restarts(result['quality']))
         if restarts:
             cold.append(t)
@@ -89,7 +89,7 @@ def add_results(job, dataset_frame, new_frame, filename, progress):
                        f'{n}/{len(tasks)} sortie(s) réajustée(s) à partir des hyperparamètres actuels'
                        + (f' · sous-échantillon de {limit} points' if large else '')), len(tasks[0][2])) if tasks else []
     if large and tasks:  # puis posterior sur tous les points, hyperparamètres fixés
-        tasks = [(task[0], warm_kernel(kernel_template(X.shape[1], outputs[t]['kernel'], task[0], search, bounds), model, 0)[0],
+        tasks = [(task[0], warm_kernel(kernel_template(encoder, outputs[t]['kernel'], task[0], search, bounds), model, 0)[0],
                   X, ys[t], None, task[5]) for t, task, (model, _, _) in zip(gp_targets, tasks, fitted)]
         fitted = run_tasks(fit_model, tasks, device, lambda n: progress(int(50+40*n/len(tasks)), 'Mise à jour des modèles',
                            f'{n}/{len(tasks)} sortie(s) ajustée(s) sur les {len(raw)} points'), len(raw))

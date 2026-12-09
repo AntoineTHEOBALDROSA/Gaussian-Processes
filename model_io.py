@@ -12,8 +12,9 @@ import zlib
 import numpy as np
 from scipy.linalg import solve_triangular
 from sklearn.gaussian_process.kernels import (
-    ConstantKernel, RBF, Matern, RationalQuadratic, WhiteKernel, Sum, Product, DotProduct, Exponentiation,
+    ConstantKernel, RBF, Matern, RationalQuadratic, WhiteKernel, Sum, Product, DotProduct, Exponentiation, ExpSineSquared,
 )
+from structure import Projection
 
 ARRAY_NAMES = ('x_train', 'coefficients', 'cholesky', 'input_mean', 'input_scale')
 MEMBERS = {'manifest.json', 'predictions.csv', *(name + '.npy' for name in ARRAY_NAMES)}
@@ -26,6 +27,10 @@ def encode_kernel(kernel):
         return dict(type=kind, left=encode_kernel(kernel.k1), right=encode_kernel(kernel.k2))
     if type(kernel) is Exponentiation:
         return dict(type=kind, kernel=encode_kernel(kernel.kernel), exponent=float(kernel.exponent))
+    if type(kernel) is Projection:  # noyau d'une seule entrée (structure composée)
+        return dict(type=kind, kernel=encode_kernel(kernel.kernel), columns=[int(c) for c in kernel.columns])
+    if type(kernel) is ExpSineSquared:
+        return dict(type=kind, length_scale=float(kernel.length_scale), periodicity=float(kernel.periodicity))
     if type(kernel) is DotProduct:
         return dict(type=kind, value=float(kernel.sigma_0))
     if type(kernel) is ConstantKernel:
@@ -45,7 +50,7 @@ def encode_kernel(kernel):
 
 
 def decode_kernel(description, dimensions, depth=0):
-    if not isinstance(description, dict) or depth > 8:
+    if not isinstance(description, dict) or depth > 16:
         raise ValueError('Description du noyau invalide.')
     kind = description.get('type')
     if kind == 'Exponentiation':
@@ -53,6 +58,17 @@ def decode_kernel(description, dimensions, depth=0):
         if exponent not in (1, 2, 3):
             raise ValueError('Puissance du noyau non prise en charge.')
         return decode_kernel(description['kernel'], dimensions, depth+1) ** exponent
+    if kind == 'Projection':
+        columns = description['columns']
+        if (not isinstance(columns, list) or not columns or any(isinstance(c, bool) or not isinstance(c, int) for c in columns)
+                or not all(0 <= c < dimensions for c in columns)):
+            raise ValueError('Colonnes du noyau invalides.')
+        return Projection(decode_kernel(description['kernel'], len(columns), depth + 1), tuple(columns))
+    if kind == 'ExpSineSquared':
+        length, period = float(description['length_scale']), float(description['periodicity'])
+        if not (np.isfinite([length, period]).all() and length > 0 and period > 0):
+            raise ValueError('Paramètres périodiques invalides.')
+        return ExpSineSquared(length, period, 'fixed', 'fixed')
     if kind == 'DotProduct':
         value = float(description['value'])
         if not np.isfinite(value) or value <= 0:
